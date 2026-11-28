@@ -1,20 +1,20 @@
 <div align="center">
-  <img src="./assets/hero-zeno.svg" alt="ZENO — MLX-QUANT v3.0.0-alpha.1: direct-to-Metal ternary" width="800"/>
+  <img src="./assets/hero-zeno.svg" alt="ZENO — MLX-QUANT v3.0.0-alpha.3: direct-to-Metal ternary" width="800"/>
   <h1>MLX-QUANT 🚀</h1>
-  <p><strong>Bare-metal `#![no_std]` Ternary Quantization, Multi-Arch ASM, Native Metal/WGSL/CUDA Kernels, and BeeHive-ERNIE.</strong></p>
-  <p><sub>v3.0.0-alpha.1 "Ultra-OmniLLL Bare-Metal Substrate" · { −1, 0, +1 } · `Ratio { p, q }` · the GPU brain of the ayeOS mesh</sub></p>
+  <p><strong>Bare-metal <code>#![no_std]</code> Ternary &amp; Any-Rate 2-Plane Quantization, Multi-Arch ASM, Native Metal/WGSL/CUDA Kernels, and BeeHive-ERNIE.</strong></p>
+  <p><sub>v3.0.0-alpha.3 "Ultra-OmniLLL Bare-Metal Substrate" · { −1, 0, +1 } · <code>Ratio { p, q }</code> · <a href="./docs/ARCHITECTURE.md">Architecture Manual</a> · <a href="./CHANGELOG.md">Changelog</a></sub></p>
 </div>
 
 ---
 
-## 🔖 v3.0.0-alpha.1 "Ultra-OmniLLL Bare-Metal Substrate"
+## 🔖 v3.0.0-alpha.3 "Ultra-OmniLLL Bare-Metal Substrate"
 
-Building directly on the `v2.0.0-RC1 "Zeno"` omnifold, `v2.1.0 "Zeno-Engram"`, and `v2.2.0 "BeeHive-ERNIE"` evolutions, `v3.0.0-alpha.1` unifies **MLX-QUANT** with the **`ULTRA=OMNILLL-CORE`** zero-float `#![no_std]` Rust 2024 substrate, native CPU assembly, and live macOS Metal compute dispatch:
+Building directly on `v2.0.0-RC1 "Zeno"`, `v2.1.0 "Zeno-Engram"`, `v2.2.0 "BeeHive-ERNIE"`, and `v3.0.0-alpha.1/.2`, **`v3.0.0-alpha.3`** unifies **MLX-QUANT** with the **`ULTRA=OMNILLL-CORE`** zero-float `#![no_std]` Rust 2024 substrate, **Any-Rate 2-Plane Progressive Residual Ternary (`1.6 → 3.2 bpw`, `arXiv:2611.34402`)** bare-metal ARM64 NEON GEMV, DyadLang causal verification, and live macOS Metal compute dispatch:
 
-- **`mlx-quant-core` ([`crates/mlx-quant-core`](./mlx-quant-linux/crates/mlx-quant-core/src/lib.rs)):** `#![no_std]`, zero floats, zero external dependencies. Exports coprime `Ratio { p, q }`, Stein binary GCD (`gcd_binary_u64_asm`), `Q15.16` fixed-point math, lock-free `EpochBumpArena` / `EpochBumpArenaSlice` (resolving RC1's `BumpAllocator` `unsafe impl Sync` / `Cell` finding), balanced ternary / `BITCOS` (`arXiv:2609.16338`) / Base-243 `SPQT` / `H-BitLinear` WHT + `AbsMean` quantizers, `Tequila` trapping-free STE (`arXiv:2509.23809`), `EngramTable` (`arXiv:2601.07372`), `mHC` 4x4 Birkhoff Sinkhorn-Knopp (`arXiv:2512.24880`), Ramanujan bipartite expanders, and Mushroom-Body WTA routing.
-- **`mlx-quant-asm` ([`crates/mlx-quant-asm`](./mlx-quant-linux/crates/mlx-quant-asm/src/lib.rs)):** `#![no_std]` AArch64 NEON & `FEAT_DotProd` (`sdot`) inline `asm!` kernels (`ternary_2bit_gemv_neon`, tiled `int4_gemm_neon`, `hadamard_wht_16_neon`, `prfm pldl1keep`, `cntvct_el0`/`cntfrq_el0`), cross-checked `x86_64` AVX2 & AVX-512BW+VNNI (`_mm512_dpbusd_epi32`), and opt-in Apple Silicon AMX tile plans (`feature = "apple-amx"`).
+- **`mlx-quant-core` ([`crates/mlx-quant-core`](./mlx-quant-linux/crates/mlx-quant-core/src/lib.rs)):** `#![no_std]`, zero floats, zero external dependencies. Exports coprime `Ratio { p, q }`, Stein binary GCD (`gcd_binary_u64_asm`), `Q15.16` fixed-point math, lock-free `EpochBumpArena` / `EpochBumpArenaSlice`, balanced ternary / **Any-Rate 2-Plane** / `BITCOS` (`arXiv:2609.16338`) / Base-243 `SPQT` / `H-BitLinear` WHT + `AbsMean` quantizers, `Tequila` trapping-free STE (`arXiv:2509.23809`), `EngramTable` (`arXiv:2601.07372`), `mHC` 4x4 Birkhoff Sinkhorn-Knopp (`arXiv:2512.24880`), Ramanujan bipartite expanders, and Mushroom-Body WTA routing.
+- **`mlx-quant-asm` ([`crates/mlx-quant-asm`](./mlx-quant-linux/crates/mlx-quant-asm/src/lib.rs)):** `#![no_std]` AArch64 NEON & `FEAT_DotProd` (`sdot`) inline `asm!` kernels (`ternary_2bit_gemv_neon`, **fused single-pass `anyrate_2plane_dot_64_neon` / `anyrate_2plane_gemv_neon`**, tiled `int4_gemm_neon`, `hadamard_wht_16_neon`, `prfm pldl1keep`, `cntvct_el0`/`cntfrq_el0`), cross-checked `x86_64` AVX2 & AVX-512BW+VNNI (`_mm512_dpbusd_epi32`), and opt-in Apple Silicon AMX tile plans (`feature = "apple-amx"`).
 - **`mlx-quant-gpu` ([`crates/mlx-quant-gpu`](./mlx-quant-linux/crates/mlx-quant-gpu/src/lib.rs)):** Live Objective-C + ARC macOS Metal bridge (`ffi/metal_bridge.m` compiling `mlx_quant_beehive.metal` -> `.metallib`), 64-byte aligned AMD CDNA3 Type-3 `Pm4Ring`, plus embedded WebGPU (`ternary_beehive.wgsl`) and CUDA (`ternary_beehive.cu`) kernels.
-- **Seed Refactor & Clean Audit ([`mlx-quant-linux`](./mlx-quant-linux/src/lib.rs)):** Resolved all 29 legacy Rust seed modules, eliminated RC1 stubs/floats, verified against upstream `ml-explore/mlx` `v0.32.5` (`origin/main` `fa1e016`), and published trained ternary `#![no_std]` Rust coder checkpoints to Hugging Face: [`eightb/nostd-rust-coder-ternary-engram-v1`](https://huggingface.co/eightb/nostd-rust-coder-ternary-engram-v1).
+- **Architecture & Formal Verification ([`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) · [`docs/dyad/`](./docs/dyad/)):** Full systems manual, `MlxQuantAnyRate2Plane` DyadLang continuous model + causal graph SVG, and verified `g8t.is` C64 capsule `mlx_anyrate2_fuse_q16` (`33 B`, `11` insns, `1/1` cyc/op). Published trained ternary `#![no_std]` Rust coder checkpoints on Hugging Face: [`eightb/nostd-rust-coder-ternary-engram-v1`](https://huggingface.co/eightb/nostd-rust-coder-ternary-engram-v1).
 
 ### Quickstart & Verification
 

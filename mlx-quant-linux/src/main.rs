@@ -913,7 +913,10 @@ fn print_human(
     a6000: &Option<Result<A6000StatusSnapshot, String>>,
     audits: &[AuditRow],
 ) {
-    println!("=== MLX-QUANT v3.0.0-alpha.1 (Ultra-OmniLLL Bare-Metal Substrate) ===");
+    println!(
+        "=== MLX-QUANT v{} (Ultra-OmniLLL Bare-Metal Substrate) ===",
+        env!("CARGO_PKG_VERSION")
+    );
     println!(
         "ISA={} | GPU={} ({}) | cntfrq={} Hz",
         summary.isa,
@@ -1050,7 +1053,7 @@ fn print_json(
     audits: &[AuditRow],
 ) {
     println!("{{");
-    println!("  \"version\": \"3.0.0-alpha.1\",");
+    println!("  \"version\": \"{}\",", env!("CARGO_PKG_VERSION"));
     println!("  \"isa\": \"{}\",", json_escape(summary.isa));
     println!("  \"gpu_backend\": \"{}\",", json_escape(summary.gpu_backend));
     println!("  \"gpu_device\": \"{}\",", json_escape(&summary.gpu_device));
@@ -1156,7 +1159,7 @@ fn main() -> ExitCode {
     }
 
     if flags.help {
-        println!("mlx-quant-linux v3.0.0-alpha.1");
+        println!("mlx-quant-linux v{}", env!("CARGO_PKG_VERSION"));
         println!("usage: mlx-quant-linux [--verify-all] [--bench] [--a6000-status] [--json]");
         return ExitCode::SUCCESS;
     }

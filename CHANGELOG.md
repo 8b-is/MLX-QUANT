@@ -8,6 +8,17 @@ upstream's own scheme; upstream `v0.32.5` at `cfc675e` was fetched and audited
 against `origin/main` `fa1e016` without clobbering fork-local ternary, v2.1.0,
 v2.2.0, or v3.0.0-alpha.1 changes).
 
+## v3.0.0-alpha.3 "Any-Rate 2-Plane NEON + Architecture Manual"
+
+- **Architecture Reference (`docs/ARCHITECTURE.md`):** Full systems manual covering `mlx-quant-core`, `mlx-quant-asm`, `mlx-quant-gpu`, `mlx-quant-linux`, Any-Rate 2-Plane Q15.16 memory layout, and verified vs designed backend boundaries.
+- **Formal Dyad Verification & `g8t.is` Crown:** Added `MlxQuantAnyRate2Plane` DyadLang model + zero-purple causal graph SVG (`docs/dyad/`) and published verified `g8t.is` C64 capsule `mlx_anyrate2_fuse_q16` (`33 B`, `11` insns, `1/1` cyc/op).
+- **Version & README Alignment:** Unified Rust workspace + `README.md` to `v3.0.0-alpha.3` and documented `v3.0.0-alpha.2` bare-metal Any-Rate 2-Plane NEON GEMV.
+
+## v3.0.0-alpha.2 "Bare-Metal Any-Rate 2-Plane NEON"
+
+- **`mlx-quant-core`:** Added `#![no_std]` zero-float Any-Rate 2-Plane progressive residual ternary (`arXiv:2611.34402`) scalar oracle (`1.6 -> 3.2 bpw`).
+- **`mlx-quant-asm`:** Added bare-metal AArch64 NEON `anyrate_2plane_dot_64_neon` and fused single-pass `anyrate_2plane_gemv_neon` with exact scalar parity across `active_planes = 1` and `2` (`aarch64-unknown-none` cross-checked).
+
 ## v3.0.0-alpha.1 "Ultra-OmniLLL Bare-Metal Substrate"
 
 Replaces all RC1 Rust stubs and resolves the RC1 `BumpAllocator` `unsafe impl Sync`

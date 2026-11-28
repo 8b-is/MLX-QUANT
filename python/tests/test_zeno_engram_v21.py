@@ -34,7 +34,7 @@ from mlx.quant import (
 
 class TestZenoEngramV21(unittest.TestCase):
     def test_version_and_rational_pq_and_collapse_guard(self):
-        self.assertEqual(mq.__version__, "3.0.0-alpha.1")
+        self.assertEqual(mq.__version__, "3.0.0-alpha.3")
         self.assertEqual(Ratio(6, 4), BONOBO_RESONANCE)
         self.assertEqual(Ratio(1, 3) + Ratio(1, 6), Ratio(1, 2))
         self.assertEqual(ASYMMETRIC_CRITICAL_WEIGHT, Ratio(3, 1))

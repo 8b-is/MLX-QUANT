@@ -4,25 +4,25 @@ version = 4
 
 [[package]]
 name = "mlx-quant-asm"
-version = "3.0.0-alpha.1"
+version = "3.0.0-alpha.3"
 dependencies = [
  "mlx-quant-core",
 ]
 
 [[package]]
 name = "mlx-quant-core"
-version = "3.0.0-alpha.1"
+version = "3.0.0-alpha.3"
 
 [[package]]
 name = "mlx-quant-gpu"
-version = "3.0.0-alpha.1"
+version = "3.0.0-alpha.3"
 dependencies = [
  "mlx-quant-core",
 ]
 
 [[package]]
 name = "mlx-quant-linux"
-version = "3.0.0-alpha.1"
+version = "3.0.0-alpha.3"
 dependencies = [
  "mlx-quant-asm",
  "mlx-quant-core",
