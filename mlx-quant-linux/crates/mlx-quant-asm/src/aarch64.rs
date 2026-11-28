@@ -895,3 +895,43 @@ pub fn read_cntfrq_el0() -> u64 {
     }
     out
 }
+
+/// Division-free TQIR Base-243 LUT decode (`arXiv:2611.15231`) + AArch64 NEON (`sdot` / baseline)
+/// 64-lane ternary dot product (`1.625 bpw`). Returns `None` if any byte is `>= 243`.
+#[inline]
+pub fn tqir_lut_dot_64_neon(packed: &[u8; 13], activations: &[i8; 64]) -> Option<i32> {
+    let mut decoded = [0i8; 64];
+    let mut blk = 0usize;
+    while blk < 12 {
+        let code = packed[blk] as usize;
+        if code >= 243 {
+            return None;
+        }
+        let lanes = mlx_quant_core::ternary::TQIR_BASE243_I8_LUT[code];
+        let base = blk * 5;
+        decoded[base] = lanes[0];
+        decoded[base + 1] = lanes[1];
+        decoded[base + 2] = lanes[2];
+        decoded[base + 3] = lanes[3];
+        decoded[base + 4] = lanes[4];
+        blk += 1;
+    }
+    let tail_code = packed[12] as usize;
+    if tail_code >= 243 {
+        return None;
+    }
+    let tail = mlx_quant_core::ternary::TQIR_BASE243_I8_LUT[tail_code];
+    decoded[60] = tail[0];
+    decoded[61] = tail[1];
+    decoded[62] = tail[2];
+    decoded[63] = tail[3];
+
+    #[cfg(target_feature = "dotprod")]
+    {
+        Some(ternary_dot_64_neon_dotprod(&decoded, activations))
+    }
+    #[cfg(not(target_feature = "dotprod"))]
+    {
+        Some(ternary_dot_64_neon_baseline(&decoded, activations))
+    }
+}

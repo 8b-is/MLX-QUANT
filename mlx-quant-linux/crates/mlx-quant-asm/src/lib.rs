@@ -127,6 +127,20 @@ pub fn ternary_2bit_gemv(
     }
 }
 
+/// Cross-architecture 64-lane TQIR Base-243 LUT + SIMD (`sdot` NEON on AArch64) ternary dot product
+/// (`arXiv:2611.15231`, `1.625 bpw`). Returns `None` on any invalid Base-243 byte `>= 243`.
+#[inline]
+pub fn tqir_lut_dot_64(packed: &[u8; 13], activations: &[i8; 64]) -> Option<i32> {
+    #[cfg(target_arch = "aarch64")]
+    {
+        aarch64::tqir_lut_dot_64_neon(packed, activations)
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        mlx_quant_core::ternary::tqir_lut_dot_64(packed, activations)
+    }
+}
+
 /// Cross-architecture **Any-Rate 2-Plane Progressive Residual Ternary GEMV** (`arXiv:2611.34402`)
 /// in zero-float Q15.16 fixed-point (`active_planes = 1` or `2`).
 #[allow(clippy::too_many_arguments)]
@@ -782,5 +796,28 @@ mod tests {
                 assert_eq!(actual[r], (exp >> 16) as i64, "row={r} planes={active_planes}");
             }
         }
+    }
+
+    #[test]
+    fn tqir_lut_dot_64_neon_matches_core_oracle() {
+        let mut seed = 0x7012_A640_9988u64;
+        for _ in 0..64 {
+            let mut trits = [0i8; 64];
+            let mut x = [0i8; 64];
+            for i in 0..64 {
+                seed = splitmix64(seed);
+                trits[i] = (seed % 3) as i8 - 1;
+                seed = splitmix64(seed);
+                x[i] = (seed & 0xFF) as i8;
+            }
+            let packed = mlx_quant_core::ternary::pack_spqt_64(&trits);
+            assert_eq!(
+                tqir_lut_dot_64(&packed, &x),
+                mlx_quant_core::ternary::tqir_lut_dot_64(&packed, &x)
+            );
+        }
+        let mut bad = [0u8; 13];
+        bad[5] = 243;
+        assert_eq!(tqir_lut_dot_64(&bad, &[1i8; 64]), None);
     }
 }
