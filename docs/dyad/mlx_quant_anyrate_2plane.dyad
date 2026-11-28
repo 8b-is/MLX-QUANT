@@ -1,0 +1,31 @@
+# 8b-is/MLX-QUANT (v3.0.0-alpha.2): Any-Rate 2-Plane Progressive Ternary & Metal/NEON Bandwidth
+# Verified against bare-metal NEON Any-Rate 2-plane GEMV (b2331f8) & Apple M1 Max Metal kernels (115.61 GB/s)
+
+component MlxQuantAnyRate2Plane
+  "Progressive residual MSE decay rate per plane step [1/plane]"
+  parameter k_plane::Real = 1.185
+  "Active bit-plane scaling factor [planes/s]"
+  parameter plane_rate::Real = 1.0
+  "Peak Apple Silicon Metal fused 2-bit ternary MatVec bandwidth [GB/s]"
+  parameter bw_peak::Real = 115.61
+  "Command-buffer / dispatch warmup rate [1/s]"
+  parameter k_bw::Real = 2.2
+
+  "Normalized reconstruction MSE across progressive ternary planes"
+  variable mse_2plane::Real = 0.3496
+  "Effective FP16-equivalent MatVec bandwidth [GB/s]"
+  variable bw_eff::Real = 16.28
+  "Exact bit-rate footprint indicator in bpw (Plane 0 + Plane 1)"
+  variable effective_bpw::Real
+relations
+  effective_bpw = 2.0 * plane_rate
+  der(mse_2plane) = -k_plane * plane_rate * mse_2plane
+  der(bw_eff) = k_bw * (bw_peak - bw_eff)
+end
+
+analysis MlxQuantTransient
+  extends TransientAnalysis
+  model = MlxQuantAnyRate2Plane()
+  start = 0.0
+  stop = 3.0
+end

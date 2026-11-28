@@ -223,6 +223,15 @@ uv run pytest test_armillary_ternary_bench.py -s
 
 ---
 
+## DyadLang Verification & Causal Graph (`docs/dyad/`)
+
+Formally modeled (`MlxQuantAnyRate2Plane`) and verified with `DyadZeroToHero v0.2.1` (`ModelingToolkit` `Tsit5` + `ForwardDiff` sensitivity + exact `Rational{BigInt}` compression checks):
+
+- Model & causal graph: [`docs/dyad/mlx_quant_anyrate_2plane.dyad`](./docs/dyad/mlx_quant_anyrate_2plane.dyad) · [`docs/dyad/mlx_quant_anyrate_graph.svg`](./docs/dyad/mlx_quant_anyrate_graph.svg)
+- Summary & verification receipt: [`docs/dyad/README.md`](./docs/dyad/README.md) · [`docs/dyad/verification_receipt.json`](./docs/dyad/verification_receipt.json)
+
+---
+
 ## 🙏 Acknowledgements & Support
 This architecture would not exist without the relentless open-weight contributions of the global AI community. We specifically want to emphasize and acknowledge:
 

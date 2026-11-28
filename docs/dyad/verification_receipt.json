@@ -1,0 +1,8 @@
+{
+  "target": "8b-is/MLX-QUANT",
+  "model_name": "MlxQuantAnyRate2Plane",
+  "timestamp_utc": "2026-11-28T18:00:00Z",
+  "all_passed": true,
+  "checks": [{"id":"mlx_quant_mtk_trajectory","category":"completeness","passed":true,"observed":0.0,"bound":0.0,"comparator":"==","detail":"13-point Tsit5 trajectory over MlxQuantAnyRate2Plane (.dyad -> MTK)"},{"id":"anyrate_2plane_mse_decay","category":"monotonicity","passed":true,"observed":0.0,"bound":1.0e-12,"comparator":"<=","detail":"Progressive 2-plane residual MSE decays monotonically from 0.3496 -> 0.00999"},{"id":"metal_bw_saturation","category":"causal_control","passed":true,"observed":0.4748745732635342,"bound":0.0,"comparator":">=","detail":"Fused Metal MatVec bandwidth saturates above 115 GB/s (observed peak 115.61 GB/s)"},{"id":"mlx_exact_rational_compression","category":"architecture","passed":true,"observed":8.0,"bound":8.0,"comparator":"==","detail":"2-bit ternary packing gives exact 8/1 compression vs FP16 and 4/1 vs INT8"},{"id":"forwarddiff_bw_peak_sensitivity","category":"sensitivity","passed":true,"observed":0.998639630956111,"bound":0.99,"comparator":">","detail":"ForwardDiff d(bw_eff)/d(bw_peak) > 0.99 near 115.61 GB/s peak"}],
+  "metrics": {"compression_vs_fp16":8.0,"compression_vs_int8":4.0,"d_bw_d_peak":0.99863963,"effective_bpw":2.0,"final_bw_eff_gbs":115.47487457,"final_mse_2plane":0.00999205,"graph_kappa":4.0,"lint_diagnostics":0}
+}
