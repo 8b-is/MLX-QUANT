@@ -1,15 +1,15 @@
 <div align="center">
-  <img src="./assets/hero-zeno.svg" alt="ZENO — MLX-QUANT v3.0.0-alpha.3: direct-to-Metal ternary" width="800"/>
+  <img src="./assets/hero-zeno.svg" alt="ZENO — MLX-QUANT v3.0.0-alpha.4: direct-to-Metal ternary" width="800"/>
   <h1>MLX-QUANT 🚀</h1>
-  <p><strong>Bare-metal <code>#![no_std]</code> Ternary &amp; Any-Rate 2-Plane Quantization, Multi-Arch ASM, Native Metal/WGSL/CUDA Kernels, and BeeHive-ERNIE.</strong></p>
-  <p><sub>v3.0.0-alpha.3 "Ultra-OmniLLL Bare-Metal Substrate" · { −1, 0, +1 } · <code>Ratio { p, q }</code> · <a href="./docs/ARCHITECTURE.md">Architecture Manual</a> · <a href="./CHANGELOG.md">Changelog</a></sub></p>
+  <p><strong>Bare-metal <code>#![no_std]</code> Ternary, TQIR LUT &amp; Any-Rate 2-Plane Quantization, Stable Gated DeltaNet-2, Multi-Arch ASM, Live Metal/WGSL/CUDA Kernels, and BeeHive-ERNIE.</strong></p>
+  <p><sub>v3.0.0-alpha.4 "Ultra-OmniLLL Bare-Metal Substrate" · { −1, 0, +1 } · <code>Ratio { p, q }</code> · <a href="./docs/ARCHITECTURE.md">Architecture Manual</a> · <a href="./CHANGELOG.md">Changelog</a></sub></p>
 </div>
 
 ---
 
-## 🔖 v3.0.0-alpha.3 "Ultra-OmniLLL Bare-Metal Substrate"
+## 🔖 v3.0.0-alpha.4 "TQIR LUT + Stable Gated DeltaNet-2 + Live Metal Any-Rate 2-Plane"
 
-Building directly on `v2.0.0-RC1 "Zeno"`, `v2.1.0 "Zeno-Engram"`, `v2.2.0 "BeeHive-ERNIE"`, and `v3.0.0-alpha.1/.2`, **`v3.0.0-alpha.3`** unifies **MLX-QUANT** with the **`ULTRA=OMNILLL-CORE`** zero-float `#![no_std]` Rust 2024 substrate, **Any-Rate 2-Plane Progressive Residual Ternary (`1.6 → 3.2 bpw`, `arXiv:2611.34402`)** bare-metal ARM64 NEON GEMV, DyadLang causal verification, and live macOS Metal compute dispatch:
+Building directly on `v3.0.0-alpha.1/.2/.3`, **`v3.0.0-alpha.4`** adds division-free **TQIR Integer LUT Decoding (`arXiv:2611.15231`)**, zero-float Q15.16 **Stable Gated DeltaNet-2 (`arXiv:2611.34051`)** bounded recurrent decay clamping, and a live zero-float **Apple Silicon Metal `anyrate_2plane_gemv_i8`** compute shader (`32/32` workspace tests + `9/9` Python tests + `aarch64-unknown-none` green):
 
 - **`mlx-quant-core` ([`crates/mlx-quant-core`](./mlx-quant-linux/crates/mlx-quant-core/src/lib.rs)):** `#![no_std]`, zero floats, zero external dependencies. Exports coprime `Ratio { p, q }`, Stein binary GCD (`gcd_binary_u64_asm`), `Q15.16` fixed-point math, lock-free `EpochBumpArena` / `EpochBumpArenaSlice`, balanced ternary / **Any-Rate 2-Plane** / `BITCOS` (`arXiv:2609.16338`) / Base-243 `SPQT` / `H-BitLinear` WHT + `AbsMean` quantizers, `Tequila` trapping-free STE (`arXiv:2509.23809`), `EngramTable` (`arXiv:2601.07372`), `mHC` 4x4 Birkhoff Sinkhorn-Knopp (`arXiv:2512.24880`), Ramanujan bipartite expanders, and Mushroom-Body WTA routing.
 - **`mlx-quant-asm` ([`crates/mlx-quant-asm`](./mlx-quant-linux/crates/mlx-quant-asm/src/lib.rs)):** `#![no_std]` AArch64 NEON & `FEAT_DotProd` (`sdot`) inline `asm!` kernels (`ternary_2bit_gemv_neon`, **fused single-pass `anyrate_2plane_dot_64_neon` / `anyrate_2plane_gemv_neon`**, tiled `int4_gemm_neon`, `hadamard_wht_16_neon`, `prfm pldl1keep`, `cntvct_el0`/`cntfrq_el0`), cross-checked `x86_64` AVX2 & AVX-512BW+VNNI (`_mm512_dpbusd_epi32`), and opt-in Apple Silicon AMX tile plans (`feature = "apple-amx"`).

@@ -93,6 +93,22 @@ unsafe extern "C" {
         lambda_q16: i32,
         gpu_ns_out: *mut u64,
     ) -> c_int;
+
+    #[allow(clippy::too_many_arguments)]
+    fn mq_metal_anyrate_2plane_gemv(
+        w_plane0: *const u8,
+        w0_bytes: usize,
+        w_plane1: *const u8,
+        w1_bytes: usize,
+        scales0_q16: *const i32,
+        scales1_q16: *const i32,
+        x: *const i8,
+        rows: u32,
+        cols: u32,
+        active_planes: u32,
+        y_out_q16: *mut i64,
+        gpu_ns_out: *mut u64,
+    ) -> c_int;
 }
 
 #[cfg(has_metal_bridge)]
@@ -384,5 +400,96 @@ impl MetalRuntime {
             cfg.lr_q16,
             cfg.lambda_q16,
         )
+    }
+
+    /// Execute pure-integer single-pass **Any-Rate 2-Plane Progressive Residual Ternary GEMV**
+    /// (`arXiv:2611.34402`) on Apple Metal GPU in Q15.16 (`active_planes = 1` or `2`).
+    ///
+    /// Returns elapsed GPU nanoseconds.
+    #[allow(clippy::too_many_arguments)]
+    pub fn anyrate_2plane_gemv(
+        &self,
+        w_plane0: &[u8],
+        w_plane1: &[u8],
+        scales0_q16: &[i32],
+        scales1_q16: &[i32],
+        x: &[i8],
+        y_out_q16: &mut [i64],
+        rows: usize,
+        cols: usize,
+        active_planes: u8,
+    ) -> Result<u64, GpuError> {
+        let rows_u32 = u32::try_from(rows).map_err(|_| GpuError::DimensionOverflow)?;
+        let cols_u32 = u32::try_from(cols).map_err(|_| GpuError::DimensionOverflow)?;
+        let row_bytes = cols.div_ceil(4);
+        let expected_w_bytes = rows
+            .checked_mul(row_bytes)
+            .ok_or(GpuError::DimensionOverflow)?;
+
+        if w_plane0.len() < expected_w_bytes
+            || scales0_q16.len() < rows
+            || x.len() < cols
+            || y_out_q16.len() < rows
+        {
+            return Err(GpuError::InvalidBufferLength);
+        }
+        if active_planes >= 2 && (w_plane1.len() < expected_w_bytes || scales1_q16.len() < rows) {
+            return Err(GpuError::InvalidBufferLength);
+        }
+
+        #[cfg(has_metal_bridge)]
+        {
+            if rows == 0 {
+                return Ok(0);
+            }
+            let mut gpu_ns: u64 = 0;
+            let w0_ptr = if w_plane0.is_empty() {
+                core::ptr::null()
+            } else {
+                w_plane0.as_ptr()
+            };
+            let w1_ptr = if active_planes >= 2 && !w_plane1.is_empty() {
+                w_plane1.as_ptr()
+            } else {
+                core::ptr::null()
+            };
+            let s1_ptr = if active_planes >= 2 && !scales1_q16.is_empty() {
+                scales1_q16.as_ptr()
+            } else {
+                core::ptr::null()
+            };
+            let x_ptr = if x.is_empty() {
+                core::ptr::null()
+            } else {
+                x.as_ptr()
+            };
+            // SAFETY: All buffer lengths and dimensions are validated above.
+            let rc = unsafe {
+                mq_metal_anyrate_2plane_gemv(
+                    w0_ptr,
+                    w_plane0.len(),
+                    w1_ptr,
+                    w_plane1.len(),
+                    scales0_q16.as_ptr(),
+                    s1_ptr,
+                    x_ptr,
+                    rows_u32,
+                    cols_u32,
+                    u32::from(active_planes),
+                    y_out_q16.as_mut_ptr(),
+                    &mut gpu_ns,
+                )
+            };
+            if rc != 0 {
+                return Err(map_bridge_err(rc));
+            }
+            Ok(gpu_ns)
+        }
+
+        #[cfg(not(has_metal_bridge))]
+        {
+            let _ = (rows_u32, cols_u32, active_planes);
+            Err(GpuError::UnsupportedPlatform)
+        }
     }
 }

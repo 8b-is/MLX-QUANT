@@ -429,4 +429,91 @@ mod tests {
             .expect("Metal negative-cfg tequila_ste_q16 succeeds");
         assert_eq!(gpu_neg, cpu_neg);
     }
+
+    #[cfg(has_metal_bridge)]
+    #[test]
+    fn live_metal_anyrate_2plane_gemv_matches_core_oracle_1_and_2_planes() {
+        use mlx_quant_core::ratio::splitmix64;
+        use mlx_quant_core::ternary::{
+            Trit, pack_mlx_ternary_row, ternary_2bit_gemv_scalar,
+        };
+
+        let rt = MetalRuntime::new().expect("MetalRuntime::new succeeds on Apple Silicon");
+        for &(rows, cols, seed_init) in &[(256usize, 512usize, 0xA117_0001u64), (19, 73, 0xA117_0002)]
+        {
+            let row_bytes = cols.div_ceil(4);
+            let mut w0 = vec![0u8; rows * row_bytes];
+            let mut w1 = vec![0u8; rows * row_bytes];
+            let mut s0 = vec![0i32; rows];
+            let mut s1 = vec![0i32; rows];
+            let mut x = vec![0i8; cols];
+            let mut seed = seed_init;
+            for slot in &mut x {
+                seed = splitmix64(seed);
+                *slot = (seed & 0xFF) as i8;
+            }
+            for r in 0..rows {
+                let mut r0 = vec![Trit::Zero; cols];
+                let mut r1 = vec![Trit::Zero; cols];
+                for c in 0..cols {
+                    seed = splitmix64(seed);
+                    r0[c] = match seed % 3 {
+                        0 => Trit::Neg,
+                        1 => Trit::Zero,
+                        _ => Trit::Pos,
+                    };
+                    seed = splitmix64(seed);
+                    r1[c] = match seed % 3 {
+                        0 => Trit::Pos,
+                        1 => Trit::Neg,
+                        _ => Trit::Zero,
+                    };
+                }
+                pack_mlx_ternary_row(&r0, &mut w0[r * row_bytes..(r + 1) * row_bytes]);
+                pack_mlx_ternary_row(&r1, &mut w1[r * row_bytes..(r + 1) * row_bytes]);
+                seed = splitmix64(seed);
+                s0[r] = ((seed % 120_000) as i32) + 1_000;
+                seed = splitmix64(seed);
+                s1[r] = ((seed % 40_000) as i32) + 500;
+            }
+
+            for active_planes in [1u8, 2u8] {
+                let mut d0 = vec![0i32; rows];
+                let mut d1 = vec![0i32; rows];
+                ternary_2bit_gemv_scalar(&w0, &x, &mut d0, rows, cols);
+                if active_planes >= 2 {
+                    ternary_2bit_gemv_scalar(&w1, &x, &mut d1, rows, cols);
+                }
+                let y_cpu: Vec<i64> = (0..rows)
+                    .map(|r| {
+                        let t0 = (d0[r] as i64).saturating_mul(s0[r] as i64);
+                        if active_planes >= 2 {
+                            t0.saturating_add((d1[r] as i64).saturating_mul(s1[r] as i64))
+                        } else {
+                            t0
+                        }
+                    })
+                    .collect();
+                let mut y_gpu = vec![0i64; rows];
+                let ns = rt
+                    .anyrate_2plane_gemv(
+                        &w0,
+                        &w1,
+                        &s0,
+                        &s1,
+                        &x,
+                        &mut y_gpu,
+                        rows,
+                        cols,
+                        active_planes,
+                    )
+                    .expect("Metal anyrate_2plane_gemv succeeds");
+                assert!(ns > 0);
+                assert_eq!(
+                    y_gpu, y_cpu,
+                    "Metal anyrate_2plane_gemv mismatch ({rows}x{cols}, planes={active_planes})"
+                );
+            }
+        }
+    }
 }

@@ -8,6 +8,12 @@ upstream's own scheme; upstream `v0.32.5` at `cfc675e` was fetched and audited
 against `origin/main` `fa1e016` without clobbering fork-local ternary, v2.1.0,
 v2.2.0, or v3.0.0-alpha.1 changes).
 
+## v3.0.0-alpha.4 "TQIR LUT + Stable Gated DeltaNet-2 + Live Metal Any-Rate 2-Plane"
+
+- **TQIR Integer LUT Decoding (`arXiv:2611.15231`, `mlx-quant-core::ternary`):** Added compile-time 243-entry Base-243 LUT (`TQIR_BASE243_I8_LUT`), division-free `tqir_lut_dot_64`, and dynamic 1-plane (`1.60 bpw`) / 2-plane (`3.20 bpw`) `tqir_anyrate2_base243_gemv_q16` in `#![no_std]` zero-float integer arithmetic.
+- **Stable Gated DeltaNet-2 (`arXiv:2611.34051`, `mlx-quant-core::beehive`):** Added zero-float Q15.16 `DeltaNet2Config` + `stable_gated_deltanet2_step_q16` with bounded recurrent decay clamping (`alpha_t in [0.50, 0.9922]`) and element-wise state-norm ceilings, verified across 1,000 adversarial steps + `g8t.is` crown `mlx_deltanet2_decay_clamp_q16` (`79 B`, `18` insns, `1/1` cyc/op).
+- **Live Metal Any-Rate 2-Plane Compute Shader (`mlx-quant-gpu`):** Added zero-float `anyrate_2plane_gemv_i8` to `shaders/mlx_quant_beehive.metal`, wired `mq_metal_anyrate_2plane_gemv` in `ffi/metal_bridge.m` and `MetalRuntime::anyrate_2plane_gemv` in `src/metal.rs`, verified bit-exact on live Apple Silicon Metal GPU (`active_planes = 1` & `2`, `256x512` & `19x73`, **32/32** workspace tests green).
+
 ## v3.0.0-alpha.3 "Any-Rate 2-Plane NEON + Architecture Manual"
 
 - **Architecture Reference (`docs/ARCHITECTURE.md`):** Full systems manual covering `mlx-quant-core`, `mlx-quant-asm`, `mlx-quant-gpu`, `mlx-quant-linux`, Any-Rate 2-Plane Q15.16 memory layout, and verified vs designed backend boundaries.

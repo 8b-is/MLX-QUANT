@@ -615,6 +615,159 @@ pub fn spqt_dot_scalar(packed: &[u8], activations: &[i8], cols: usize) -> Option
 }
 
 // ---------------------------------------------------------------------------
+// TQIR Integer LUT Decoding (`arXiv:2611.15231`) — Zero-Division Base-243
+// Compile-Time L1 LUT + Any-Rate Coded Bit-Plane GEMV (1.60 / 3.20 bpw)
+// ---------------------------------------------------------------------------
+
+/// Compile-time 243-entry TQIR Base-243 decoding LUT (`arXiv:2611.15231`):
+/// maps each packed Base-243 byte (`0..243`) directly to `[i8; 5]` trits in `{-1, 0, +1}`,
+/// eliminating all runtime divisions and modulos in `#![no_std]` hot loops.
+pub const TQIR_BASE243_I8_LUT: [[i8; 5]; 243] = {
+    let mut lut = [[0i8; 5]; 243];
+    let mut byte = 0usize;
+    while byte < 243 {
+        let mut b = byte;
+        let t0 = (b % 3) as i8 - 1;
+        b /= 3;
+        let t1 = (b % 3) as i8 - 1;
+        b /= 3;
+        let t2 = (b % 3) as i8 - 1;
+        b /= 3;
+        let t3 = (b % 3) as i8 - 1;
+        b /= 3;
+        let t4 = (b % 3) as i8 - 1;
+        lut[byte] = [t0, t1, t2, t3, t4];
+        byte += 1;
+    }
+    lut
+};
+
+/// Division-free TQIR Base-243 64-lane dot product (`arXiv:2611.15231`) via [`TQIR_BASE243_I8_LUT`].
+/// Returns `None` on any invalid byte `>= 243`.
+#[inline]
+pub const fn tqir_lut_dot_64(packed: &[u8; 13], activations: &[i8; 64]) -> Option<i32> {
+    let mut acc = 0i32;
+    let mut blk = 0usize;
+    while blk < 12 {
+        let code = packed[blk] as usize;
+        if code >= 243 {
+            return None;
+        }
+        let lanes = TQIR_BASE243_I8_LUT[code];
+        let base = blk * 5;
+        acc += (lanes[0] as i32) * (activations[base] as i32);
+        acc += (lanes[1] as i32) * (activations[base + 1] as i32);
+        acc += (lanes[2] as i32) * (activations[base + 2] as i32);
+        acc += (lanes[3] as i32) * (activations[base + 3] as i32);
+        acc += (lanes[4] as i32) * (activations[base + 4] as i32);
+        blk += 1;
+    }
+    let tail_code = packed[12] as usize;
+    if tail_code >= 243 {
+        return None;
+    }
+    let tail = TQIR_BASE243_I8_LUT[tail_code];
+    acc += (tail[0] as i32) * (activations[60] as i32);
+    acc += (tail[1] as i32) * (activations[61] as i32);
+    acc += (tail[2] as i32) * (activations[62] as i32);
+    acc += (tail[3] as i32) * (activations[63] as i32);
+    Some(acc)
+}
+
+/// Division-free TQIR LUT + Any-Rate 2-Plane Base-243 GEMV (`1.60 bpw` when `active_planes = 1`,
+/// `3.20 bpw` when `active_planes = 2`) in zero-float Q15.16 (`i64` outputs).
+#[allow(clippy::too_many_arguments)]
+pub fn tqir_anyrate2_base243_gemv_q16(
+    w_plane0: &[u8],
+    w_plane1: &[u8],
+    scales0_q16: &[i32],
+    scales1_q16: &[i32],
+    x: &[i8],
+    y_out_q16: &mut [i64],
+    rows: usize,
+    cols: usize,
+    active_planes: u8,
+) -> bool {
+    let row_bytes = cols.div_ceil(5);
+    if rows == 0 {
+        return true;
+    }
+    if x.len() < cols
+        || y_out_q16.len() < rows
+        || scales0_q16.len() < rows
+        || w_plane0.len() < rows * row_bytes
+    {
+        return false;
+    }
+    let use_p1 = active_planes >= 2;
+    if use_p1 && (scales1_q16.len() < rows || w_plane1.len() < rows * row_bytes) {
+        return false;
+    }
+
+    let full_bytes = cols / 5;
+    let rem = cols % 5;
+
+    for r in 0..rows {
+        let off = r * row_bytes;
+        let mut acc0 = 0i64;
+        let mut acc1 = 0i64;
+        for b in 0..full_bytes {
+            let c0 = w_plane0[off + b] as usize;
+            if c0 >= 243 {
+                return false;
+            }
+            let l0 = TQIR_BASE243_I8_LUT[c0];
+            let base = b * 5;
+            acc0 += (l0[0] as i64) * (x[base] as i64)
+                + (l0[1] as i64) * (x[base + 1] as i64)
+                + (l0[2] as i64) * (x[base + 2] as i64)
+                + (l0[3] as i64) * (x[base + 3] as i64)
+                + (l0[4] as i64) * (x[base + 4] as i64);
+
+            if use_p1 {
+                let c1 = w_plane1[off + b] as usize;
+                if c1 >= 243 {
+                    return false;
+                }
+                let l1 = TQIR_BASE243_I8_LUT[c1];
+                acc1 += (l1[0] as i64) * (x[base] as i64)
+                    + (l1[1] as i64) * (x[base + 1] as i64)
+                    + (l1[2] as i64) * (x[base + 2] as i64)
+                    + (l1[3] as i64) * (x[base + 3] as i64)
+                    + (l1[4] as i64) * (x[base + 4] as i64);
+            }
+        }
+        if rem > 0 {
+            let c0 = w_plane0[off + full_bytes] as usize;
+            if c0 >= 243 {
+                return false;
+            }
+            let l0 = TQIR_BASE243_I8_LUT[c0];
+            let base = full_bytes * 5;
+            for k in 0..rem {
+                acc0 += (l0[k] as i64) * (x[base + k] as i64);
+            }
+            if use_p1 {
+                let c1 = w_plane1[off + full_bytes] as usize;
+                if c1 >= 243 {
+                    return false;
+                }
+                let l1 = TQIR_BASE243_I8_LUT[c1];
+                for k in 0..rem {
+                    acc1 += (l1[k] as i64) * (x[base + k] as i64);
+                }
+            }
+        }
+        let mut out_q16 = acc0.saturating_mul(scales0_q16[r] as i64);
+        if use_p1 {
+            out_q16 = out_q16.saturating_add(acc1.saturating_mul(scales1_q16[r] as i64));
+        }
+        y_out_q16[r] = out_q16;
+    }
+    true
+}
+
+// ---------------------------------------------------------------------------
 // INT4 Symmetric Packed ([-7..=7] two's-complement, low nibble first) & GEMM
 // ---------------------------------------------------------------------------
 

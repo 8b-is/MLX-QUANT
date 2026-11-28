@@ -608,3 +608,90 @@ fn anyrate_2plane_progressive_ternary_q16_slashes_error() {
         (d1 - exact_dot).abs()
     );
 }
+
+#[test]
+fn tqir_lut_base243_matches_spqt_and_anyrate2_gemv() {
+    let mut seed = 0x7012_BEEF_1234_5678u64;
+    let mut trits0 = [0i8; 64];
+    let mut trits1 = [0i8; 64];
+    let mut x = [0i8; 64];
+    for i in 0..64 {
+        seed = splitmix64(seed);
+        trits0[i] = (seed % 3) as i8 - 1;
+        seed = splitmix64(seed);
+        trits1[i] = (seed % 3) as i8 - 1;
+        seed = splitmix64(seed);
+        x[i] = (seed & 0xFF) as i8;
+    }
+    let pk0 = pack_spqt_64(&trits0);
+    let pk1 = pack_spqt_64(&trits1);
+    assert_eq!(tqir_lut_dot_64(&pk0, &x), spqt_dot_64_scalar(&pk0, &x));
+    assert_eq!(tqir_lut_dot_64(&pk1, &x), spqt_dot_64_scalar(&pk1, &x));
+
+    // Reject invalid Base-243 sentinel >= 243
+    let mut bad = pk0;
+    bad[0] = 243;
+    assert_eq!(tqir_lut_dot_64(&bad, &x), None);
+
+    // Verify 1-plane (1.60 bpw) and 2-plane (3.20 bpw) GEMV exact arithmetic
+    let s0 = [45_000i32];
+    let s1 = [15_000i32];
+    let mut y1 = [0i64; 1];
+    let mut y2 = [0i64; 1];
+    assert!(tqir_anyrate2_base243_gemv_q16(&pk0, &pk1, &s0, &s1, &x, &mut y1, 1, 64, 1));
+    assert!(tqir_anyrate2_base243_gemv_q16(&pk0, &pk1, &s0, &s1, &x, &mut y2, 1, 64, 2));
+    let d0 = spqt_dot_64_scalar(&pk0, &x).unwrap() as i64;
+    let d1 = spqt_dot_64_scalar(&pk1, &x).unwrap() as i64;
+    assert_eq!(y1[0], d0 * (s0[0] as i64));
+    assert_eq!(y2[0], d0 * (s0[0] as i64) + d1 * (s1[0] as i64));
+}
+
+#[test]
+fn stable_gated_deltanet2_1000_adversarial_steps_stay_bounded() {
+    let cfg = DeltaNet2Config::default();
+    let mut state = [[0i32; 4]; 4];
+    let mut seed = 0xDE17_A2E7_0001u64;
+    let mut clamped_decays = 0usize;
+
+    for step in 0..1000usize {
+        let mut k = [0i32; 4];
+        let mut v = [0i32; 4];
+        let mut q = [0i32; 4];
+        for i in 0..4 {
+            seed = splitmix64(seed);
+            // Adversarial large Q15.16 inputs in [-4.0, +4.0]
+            k[i] = ((seed % (8 * Q16_ONE as u64)) as i32) - (4 * Q16_ONE);
+            seed = splitmix64(seed);
+            v[i] = ((seed % (8 * Q16_ONE as u64)) as i32) - (4 * Q16_ONE);
+            seed = splitmix64(seed);
+            q[i] = ((seed % (4 * Q16_ONE as u64)) as i32) - (2 * Q16_ONE);
+        }
+        // Inject unbounded raw decays (> 1.0 and < 0.0) on alternating steps
+        let raw_decay = if step % 3 == 0 {
+            Q16_ONE + 12_345
+        } else if step % 3 == 1 {
+            -5_000
+        } else {
+            60_000
+        };
+        let (y, diag) = stable_gated_deltanet2_step_q16(
+            &mut state,
+            &k,
+            &v,
+            &q,
+            raw_decay,
+            Q16_ONE,
+            cfg,
+        );
+        if diag.decay_was_clamped {
+            clamped_decays += 1;
+        }
+        assert!(diag.effective_decay_q16 >= cfg.min_decay_q16);
+        assert!(diag.effective_decay_q16 <= cfg.max_decay_q16);
+        assert!(diag.max_abs_state_q16 <= cfg.max_state_abs_q16);
+        for &yi in &y {
+            assert!(yi > i32::MIN && yi < i32::MAX);
+        }
+    }
+    assert!(clamped_decays >= 600);
+}

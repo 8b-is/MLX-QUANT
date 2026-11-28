@@ -22,7 +22,7 @@ from mlx.quant import (
 
 class TestBeeHiveV22(unittest.TestCase):
     def test_version_and_sinkhorn_mhc_doubly_stochastic(self):
-        self.assertEqual(mq.__version__, "3.0.0-alpha.3")
+        self.assertEqual(mq.__version__, "3.0.0-alpha.4")
 
         logits = mx.random.normal((4, 4))
         mat = sinkhorn_knopp_mx(logits, iters=12)

@@ -317,3 +317,117 @@ kernel void engram_ngram_gather_q16(
     size_t out_off = size_t(tok_idx) * size_t(dim) + size_t(d);
     out_q16[out_off] = clamp_i64_to_i32(int64_t(out_q16[out_off]) + gated);
 }
+
+// 6. Fused single-pass Any-Rate 2-Plane Progressive Residual Ternary GEMV (`arXiv:2611.34402`).
+// Zero floating-point operations. Loads x once per group, accumulates plane 0 (always) and
+// residual plane 1 (when active_planes >= 2), reduces via simd_sum, and scales in int64 Q15.16.
+// Dispatched with 1 threadgroup per output row.
+kernel void anyrate_2plane_gemv_i8(
+    device const uint8_t* w_plane0 [[buffer(0)]],
+    device const uint8_t* w_plane1 [[buffer(1)]],
+    device const int32_t* scales0_q16 [[buffer(2)]],
+    device const int32_t* scales1_q16 [[buffer(3)]],
+    device const int8_t* x [[buffer(4)]],
+    device int64_t* y_out_q16 [[buffer(5)]],
+    constant uint32_t& rows [[buffer(6)]],
+    constant uint32_t& cols [[buffer(7)]],
+    constant uint32_t& active_planes [[buffer(8)]],
+    uint32_t tgid [[threadgroup_position_in_grid]],
+    uint32_t tid [[thread_index_in_threadgroup]],
+    uint32_t tg_size [[threads_per_threadgroup]],
+    uint32_t sg_lane [[thread_index_in_simdgroup]],
+    uint32_t sg_idx [[simdgroup_index_in_threadgroup]],
+    uint32_t sg_count [[simdgroups_per_threadgroup]]
+) {
+    uint32_t row = tgid;
+    if (row >= rows) {
+        return;
+    }
+
+    uint32_t cols_ceil4 = (cols + 3u) >> 2;
+    size_t row_off = size_t(row) * size_t(cols_ceil4);
+    device const uint8_t* p0_row = w_plane0 + row_off;
+    device const uint8_t* p1_row = w_plane1 + row_off;
+    bool use_p1 = (active_planes >= 2u);
+
+    int32_t acc0 = 0;
+    int32_t acc1 = 0;
+
+    for (uint32_t b = tid; b < cols_ceil4; b += tg_size) {
+        uint8_t pk0 = p0_row[b];
+        uint8_t pk1 = use_p1 ? p1_row[b] : 0x55u; // 0x55 = all-zero trits (code 1)
+        uint32_t col_base = b << 2;
+        if (col_base + 3u < cols) {
+            int32_t x0 = int32_t(x[col_base]);
+            int32_t x1 = int32_t(x[col_base + 1u]);
+            int32_t x2 = int32_t(x[col_base + 2u]);
+            int32_t x3 = int32_t(x[col_base + 3u]);
+
+            uint32_t c0 = pk0 & 0x03u;
+            uint32_t c1 = (pk0 >> 2) & 0x03u;
+            uint32_t c2 = (pk0 >> 4) & 0x03u;
+            uint32_t c3 = (pk0 >> 6) & 0x03u;
+            acc0 += (c0 == 2u) ? x0 : ((c0 == 0u) ? -x0 : 0);
+            acc0 += (c1 == 2u) ? x1 : ((c1 == 0u) ? -x1 : 0);
+            acc0 += (c2 == 2u) ? x2 : ((c2 == 0u) ? -x2 : 0);
+            acc0 += (c3 == 2u) ? x3 : ((c3 == 0u) ? -x3 : 0);
+
+            if (use_p1) {
+                uint32_t d0 = pk1 & 0x03u;
+                uint32_t d1 = (pk1 >> 2) & 0x03u;
+                uint32_t d2 = (pk1 >> 4) & 0x03u;
+                uint32_t d3 = (pk1 >> 6) & 0x03u;
+                acc1 += (d0 == 2u) ? x0 : ((d0 == 0u) ? -x0 : 0);
+                acc1 += (d1 == 2u) ? x1 : ((d1 == 0u) ? -x1 : 0);
+                acc1 += (d2 == 2u) ? x2 : ((d2 == 0u) ? -x2 : 0);
+                acc1 += (d3 == 2u) ? x3 : ((d3 == 0u) ? -x3 : 0);
+            }
+        } else {
+            for (uint32_t k = 0u; k < 4u; ++k) {
+                uint32_t col = col_base + k;
+                if (col < cols) {
+                    int32_t xv = int32_t(x[col]);
+                    uint32_t c = (pk0 >> (k * 2u)) & 0x03u;
+                    acc0 += (c == 2u) ? xv : ((c == 0u) ? -xv : 0);
+                    if (use_p1) {
+                        uint32_t d = (pk1 >> (k * 2u)) & 0x03u;
+                        acc1 += (d == 2u) ? xv : ((d == 0u) ? -xv : 0);
+                    }
+                }
+            }
+        }
+    }
+
+    int32_t sg0 = simd_sum(acc0);
+    int32_t sg1 = use_p1 ? simd_sum(acc1) : 0;
+    threadgroup int32_t p0_partials[64];
+    threadgroup int32_t p1_partials[64];
+    if (sg_lane == 0u && sg_idx < 64u) {
+        p0_partials[sg_idx] = sg0;
+        p1_partials[sg_idx] = sg1;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    if (tid == 0u) {
+        int64_t sum0 = 0L;
+        int64_t sum1 = 0L;
+        uint32_t count = (sg_count < 64u) ? sg_count : 64u;
+        for (uint32_t i = 0u; i < count; ++i) {
+            sum0 += int64_t(p0_partials[i]);
+            sum1 += int64_t(p1_partials[i]);
+        }
+        int64_t y_q16 = saturating_mul_i64(sum0, int64_t(scales0_q16[row]));
+        if (use_p1) {
+            int64_t term1 = saturating_mul_i64(sum1, int64_t(scales1_q16[row]));
+            // Saturating int64 add
+            if (term1 > 0L && y_q16 > I64_MAX_L - term1) {
+                y_q16 = I64_MAX_L;
+            } else if (term1 < 0L && y_q16 < I64_MIN_L - term1) {
+                y_q16 = I64_MIN_L;
+            } else {
+                y_q16 += term1;
+            }
+        }
+        y_out_q16[row] = y_q16;
+    }
+}

@@ -458,3 +458,118 @@ pub fn mushroom_body_wta_route<const K: usize>(
 
     result
 }
+
+// ---------------------------------------------------------------------------
+// Stable Gated DeltaNet-2 (`arXiv:2611.34051`) — Zero-Float Q15.16 Bounded
+// Recurrent State-Decay Clamping for Hybrid Linear-Attention Ternary Blocks
+// ---------------------------------------------------------------------------
+
+/// Bounded decay and state-norm guard configuration for Stable Gated DeltaNet-2
+/// (`arXiv:2611.34051`) in pure Q15.16 fixed-point (`#![no_std]`, zero floats).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct DeltaNet2Config {
+    /// Lower bound on recurrent decay gate `alpha_t` in Q15.16 (default `32_768` = `0.50`).
+    pub min_decay_q16: i32,
+    /// Upper bound on recurrent decay gate `alpha_t` in Q15.16 (default `65_024` ~= `0.9922 < 1.0`,
+    /// strictly preventing unit-root recurrent drift under 1.58-bit ternary quantization).
+    pub max_decay_q16: i32,
+    /// Upper bound on delta-rule learning step `beta_t` in Q15.16 (default `32_768` = `0.50`).
+    pub max_beta_q16: i32,
+    /// Hard element-wise state ceiling `|S_t[i,j]| <= max_state_abs_q16` (default `8 * Q16_ONE`).
+    pub max_state_abs_q16: i32,
+}
+
+impl Default for DeltaNet2Config {
+    #[inline]
+    fn default() -> Self {
+        Self {
+            min_decay_q16: 32_768,
+            max_decay_q16: 65_024,
+            max_beta_q16: 32_768,
+            max_state_abs_q16: 8 * Q16_ONE,
+        }
+    }
+}
+
+/// Telemetry returned by [`stable_gated_deltanet2_step_q16`].
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct DeltaNet2Diagnostics {
+    pub effective_decay_q16: i32,
+    pub effective_beta_q16: i32,
+    pub decay_was_clamped: bool,
+    pub state_was_clamped: bool,
+    pub max_abs_state_q16: i32,
+}
+
+/// Execute one pure-integer Q15.16 Stable Gated DeltaNet-2 recurrent step (`arXiv:2611.34051`):
+///
+/// 1. Clamps `alpha_t = clamp(raw_decay_q16, min_decay_q16, max_decay_q16)` and
+///    `beta_t = clamp(raw_beta_q16, 0, max_beta_q16)`.
+/// 2. Decays recurrent memory `S_dec = alpha_t * S_{t-1}`.
+/// 3. Computes predicted value `pred = S_dec * k_t`, delta error `err = v_t - pred`,
+///    and rank-1 gated update `S_t = clamp_abs(S_dec + beta_t * (err outer k_t), max_state_abs_q16)`.
+/// 4. Returns readout `y_t = S_t * q_t` in Q15.16 together with stability diagnostics.
+pub fn stable_gated_deltanet2_step_q16<const D: usize>(
+    state_q16: &mut [[i32; D]; D],
+    k_q16: &[i32; D],
+    v_q16: &[i32; D],
+    q_q16: &[i32; D],
+    raw_decay_q16: i32,
+    raw_beta_q16: i32,
+    cfg: DeltaNet2Config,
+) -> ([i32; D], DeltaNet2Diagnostics) {
+    let lo_decay = cfg.min_decay_q16.clamp(0, Q16_ONE - 1);
+    let hi_decay = cfg.max_decay_q16.clamp(lo_decay, Q16_ONE - 1);
+    let alpha = raw_decay_q16.clamp(lo_decay, hi_decay);
+    let decay_was_clamped = alpha != raw_decay_q16;
+
+    let max_beta = cfg.max_beta_q16.clamp(0, Q16_ONE);
+    let beta = raw_beta_q16.clamp(0, max_beta);
+    let ceiling = cfg.max_state_abs_q16.max(Q16_ONE);
+
+    let mut state_was_clamped = false;
+    let mut max_abs_state_q16 = 0i32;
+    let mut y_q16 = [0i32; D];
+
+    for r in 0..D {
+        // 1. Decay row r and predict S_dec[r, :] . k
+        let mut pred_acc = 0i64;
+        for (c, &kc) in k_q16.iter().enumerate() {
+            let dec = q16_mul(state_q16[r][c], alpha);
+            state_q16[r][c] = dec;
+            pred_acc += (dec as i64) * (kc as i64);
+        }
+        let pred_r = (pred_acc >> Q16_SHIFT).clamp(i32::MIN as i64, i32::MAX as i64) as i32;
+        let err_r = v_q16[r].saturating_sub(pred_r);
+        let scaled_err = q16_mul(beta, err_r);
+
+        // 2. Apply bounded rank-1 delta update + clamp + readout y[r] = S_t[r, :] . q
+        let mut y_acc = 0i64;
+        for c in 0..D {
+            let delta = q16_mul(scaled_err, k_q16[c]);
+            let raw_next = state_q16[r][c].saturating_add(delta);
+            let clamped = raw_next.clamp(-ceiling, ceiling);
+            if clamped != raw_next {
+                state_was_clamped = true;
+            }
+            state_q16[r][c] = clamped;
+            let abs_v = clamped.saturating_abs();
+            if abs_v > max_abs_state_q16 {
+                max_abs_state_q16 = abs_v;
+            }
+            y_acc += (clamped as i64) * (q_q16[c] as i64);
+        }
+        y_q16[r] = (y_acc >> Q16_SHIFT).clamp(i32::MIN as i64, i32::MAX as i64) as i32;
+    }
+
+    (
+        y_q16,
+        DeltaNet2Diagnostics {
+            effective_decay_q16: alpha,
+            effective_beta_q16: beta,
+            decay_was_clamped,
+            state_was_clamped,
+            max_abs_state_q16,
+        },
+    )
+}

@@ -1,5 +1,5 @@
 """
-Axiom Quant Foundation Module for MLX (`v3.0.0-alpha.3 "Ultra-OmniLLL Bare-Metal Substrate"`)
+Axiom Quant Foundation Module for MLX (`v3.0.0-alpha.4 "Ultra-OmniLLL Bare-Metal Substrate"`)
 ============================================================================================
 Accelerated Quantitative Reasoning, Stochastic Calculus, Market Microstructure,
 BitNet b1.58 / BITCOS Ternary Quantization, Exact Rational `p/q` Schedules,
@@ -58,7 +58,7 @@ from .shm_ring import RingRecord, SharedMemoryRingBuffer
 from .stigmergy import StigmergicAccumulator, StigmergySnapshot
 from .stochastic import black_scholes_greeks, simulate_gbm
 
-__version__ = "3.0.0-alpha.3"
+__version__ = "3.0.0-alpha.4"
 
 __all__ = [
     "__version__",
