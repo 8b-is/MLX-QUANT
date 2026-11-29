@@ -608,23 +608,166 @@ mod tests {
                 "Metal tqir_base243_gemv parity mismatch on {rows}x{cols}"
             );
             if rows == 2560 && cols == 2560 {
-                // Compare dense 100%-active Base-243 vs 25% zero-scale skip vs 2-bit MLX payload on exact Bonsai-2-4B shape.
-                let dense_scales = vec![65_536i32; rows];
-                let dense_ns = rt
-                    .tqir_base243_gemv(&w_b243, &dense_scales, &x, &mut y_gpu, rows, cols)
-                    .expect("Metal dense tqir_base243_gemv succeeds");
-                let w_2bit = vec![0x55u8; rows * cols.div_ceil(4)];
-                let mut y_2bit = vec![0i32; rows];
-                let twobit_ns = rt
-                    .ternary_2bit_gemv(&w_2bit, &x, &mut y_2bit, rows, cols)
-                    .expect("Metal ternary_2bit_gemv 2560x2560 succeeds");
-                std::println!(
-                    "Metal {} 2560x2560 (Bonsai-2-4B shape): 2bit ({} B)={twobit_ns} ns | base243 dense ({} B)={dense_ns} ns | base243 25%-zero-skip={gpu_ns} ns",
-                    rt.device_name(),
-                    w_2bit.len(),
-                    w_b243.len()
-                );
+                // Warm 10-iteration median comparison across exact Ternary-Bonsai-2-4B shapes:
+                // 2560x2560 (attention proj) and 2560x9216 (FFN down_proj).
+                for &(b_rows, b_cols) in &[(2560usize, 2560usize), (2560usize, 9216usize)] {
+                    let b_rb = b_cols.div_ceil(5);
+                    let mut b_w = vec![0x79u8; b_rows * b_rb];
+                    let mut b_seed = 0xB045_A1FFu64 ^ (b_cols as u64);
+                    for byte in &mut b_w {
+                        b_seed = splitmix64(b_seed);
+                        *byte = (b_seed % 243) as u8;
+                    }
+                    let mut b_x = vec![0i8; b_cols];
+                    for slot in &mut b_x {
+                        b_seed = splitmix64(b_seed);
+                        *slot = (b_seed & 0x7F) as i8 - 64;
+                    }
+                    let b_scales = vec![65_536i32; b_rows];
+                    let b_w2 = vec![0x55u8; b_rows * b_cols.div_ceil(4)];
+                    let mut b_y2 = vec![0i32; b_rows];
+                    let mut b_yg = vec![0i64; b_rows];
+
+                    // Warmup + 7 timed runs -> median GPU ns
+                    let _ = rt.ternary_2bit_gemv(&b_w2, &b_x, &mut b_y2, b_rows, b_cols);
+                    let _ = rt.tqir_base243_gemv(&b_w, &b_scales, &b_x, &mut b_yg, b_rows, b_cols);
+                    let _ = rt.wht128_tqir_base243_gemv(
+                        &b_w, &b_scales, &b_x, &mut b_yg, b_rows, b_cols,
+                    );
+
+                    let mut t2 = Vec::with_capacity(7);
+                    let mut tb = Vec::with_capacity(7);
+                    let mut tw = Vec::with_capacity(7);
+                    for _ in 0..7 {
+                        t2.push(
+                            rt.ternary_2bit_gemv(&b_w2, &b_x, &mut b_y2, b_rows, b_cols)
+                                .unwrap(),
+                        );
+                        tb.push(
+                            rt.tqir_base243_gemv(&b_w, &b_scales, &b_x, &mut b_yg, b_rows, b_cols)
+                                .unwrap(),
+                        );
+                        tw.push(
+                            rt.wht128_tqir_base243_gemv(
+                                &b_w, &b_scales, &b_x, &mut b_yg, b_rows, b_cols,
+                            )
+                            .unwrap(),
+                        );
+                    }
+                    t2.sort_unstable();
+                    tb.sort_unstable();
+                    tw.sort_unstable();
+                    std::println!(
+                        "Metal {} {b_rows}x{b_cols} median(7): 2bit ({} B)={} ns | base243_8row4B ({} B)={} ns | FUSED_WHT128+base243={} ns",
+                        rt.device_name(),
+                        b_w2.len(),
+                        t2[3],
+                        b_w.len(),
+                        tb[3],
+                        tw[3],
+                    );
+                }
             }
+        }
+    }
+
+    #[cfg(has_metal_bridge)]
+    #[test]
+    fn live_metal_fused_wht128_tqir_base243_bit_exact_parity() {
+        use mlx_quant_core::ratio::splitmix64;
+        use mlx_quant_core::ternary::{
+            TQIR_BASE243_I8_LUT, Trit, hadamard_wht_inplace_i32, pack_spqt_5,
+        };
+
+        let rt = MetalRuntime::new().expect("MetalRuntime::new succeeds on Apple Silicon");
+        // Verify exact bit-for-bit parity on: odd tail (19x73), single tile+tail (37x300),
+        // exact 640-multiple Bonsai-2-4B (256x2560), and FFN multi-tile+tail (64x9216).
+        for &(rows, cols, seed_init) in &[
+            (19usize, 73usize, 0xF05E_0001u64),
+            (37, 300, 0xF05E_0002),
+            (256, 2560, 0xF05E_0003),
+            (64, 9216, 0xF05E_0004),
+        ] {
+            let row_bytes = cols.div_ceil(5);
+            let mut w_b243 = vec![0u8; rows * row_bytes];
+            let mut scales_q16 = vec![0i32; rows];
+            let mut x = vec![0i8; cols];
+            let mut seed = seed_init;
+            for slot in &mut x {
+                seed = splitmix64(seed);
+                *slot = (seed & 0xFF) as i8;
+            }
+            let mut row_trits = vec![Trit::Zero; cols];
+            for r in 0..rows {
+                for t in &mut row_trits {
+                    seed = splitmix64(seed);
+                    *t = match seed % 3 {
+                        0 => Trit::Neg,
+                        1 => Trit::Zero,
+                        _ => Trit::Pos,
+                    };
+                }
+                for b in 0..row_bytes {
+                    let base = b * 5;
+                    let mut group = [Trit::Zero; 5];
+                    for (k, slot) in group.iter_mut().enumerate() {
+                        if base + k < cols {
+                            *slot = row_trits[base + k];
+                        }
+                    }
+                    w_b243[r * row_bytes + b] = pack_spqt_5(group);
+                }
+                seed = splitmix64(seed);
+                scales_q16[r] = if r % 5 == 0 {
+                    0
+                } else {
+                    ((seed % 50_000) as i32) + 500
+                };
+            }
+
+            // CPU oracle: blockwise in-place integer WHT-128 on complete 128-blocks of x,
+            // leaving any trailing <128 elements unrotated, then Base-243 dot * scale.
+            let mut x_rot: Vec<i32> = x.iter().map(|&v| v as i32).collect();
+            let full_wht_blocks = cols / 128;
+            for blk in 0..full_wht_blocks {
+                let slice = &mut x_rot[blk * 128..(blk + 1) * 128];
+                assert!(hadamard_wht_inplace_i32(slice));
+            }
+            let mut y_cpu = vec![0i64; rows];
+            for r in 0..rows {
+                if scales_q16[r] == 0 {
+                    y_cpu[r] = 0;
+                    continue;
+                }
+                let w_row = &w_b243[r * row_bytes..(r + 1) * row_bytes];
+                let mut acc = 0i64;
+                for (b, &byte) in w_row.iter().enumerate() {
+                    if byte >= 243 {
+                        continue;
+                    }
+                    let dec = TQIR_BASE243_I8_LUT[byte as usize];
+                    let base = b * 5;
+                    for k in 0..5 {
+                        if base + k < cols {
+                            acc += (dec[k] as i64) * (x_rot[base + k] as i64);
+                        }
+                    }
+                }
+                y_cpu[r] = acc.saturating_mul(scales_q16[r] as i64);
+            }
+
+            let mut y_gpu = vec![0i64; rows];
+            let gpu_ns = rt
+                .wht128_tqir_base243_gemv(&w_b243, &scales_q16, &x, &mut y_gpu, rows, cols)
+                .expect("Metal wht128_tqir_base243_gemv succeeds");
+            std::println!(
+                "Metal {} FUSED WHT-128+Base243 parity {rows}x{cols}: gpu_ns={gpu_ns}",
+                rt.device_name()
+            );
+            assert_eq!(
+                y_gpu, y_cpu,
+                "Metal fused wht128_tqir_base243_gemv parity mismatch on {rows}x{cols}"
+            );
         }
     }
 }

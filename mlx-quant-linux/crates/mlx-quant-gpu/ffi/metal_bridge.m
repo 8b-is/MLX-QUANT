@@ -33,6 +33,7 @@ static id<MTLComputePipelineState> g_pso_sinkhorn = nil;
 static id<MTLComputePipelineState> g_pso_engram = nil;
 static id<MTLComputePipelineState> g_pso_anyrate2 = nil;
 static id<MTLComputePipelineState> g_pso_tqir_base243 = nil;
+static id<MTLComputePipelineState> g_pso_wht128_tqir_base243 = nil;
 static BOOL g_initialized = NO;
 
 static id<MTLComputePipelineState> build_pso(
@@ -168,8 +169,9 @@ int mq_metal_init(
         id<MTLComputePipelineState> pso_engram = build_pso(device, library, @"engram_ngram_gather_q16");
         id<MTLComputePipelineState> pso_anyrate2 = build_pso(device, library, @"anyrate_2plane_gemv_i8");
         id<MTLComputePipelineState> pso_tqir_base243 = build_pso(device, library, @"tqir_base243_gemv_i8");
+        id<MTLComputePipelineState> pso_wht128_tqir_base243 = build_pso(device, library, @"wht128_tqir_base243_gemv_i8");
 
-        if (!pso_ternary || !pso_bitcos || !pso_tequila || !pso_sinkhorn || !pso_engram || !pso_anyrate2 || !pso_tqir_base243) {
+        if (!pso_ternary || !pso_bitcos || !pso_tequila || !pso_sinkhorn || !pso_engram || !pso_anyrate2 || !pso_tqir_base243 || !pso_wht128_tqir_base243) {
             pthread_mutex_unlock(&g_metal_mutex);
             return MQ_ERR_PIPELINE_CREATE;
         }
@@ -184,6 +186,7 @@ int mq_metal_init(
         g_pso_engram = pso_engram;
         g_pso_anyrate2 = pso_anyrate2;
         g_pso_tqir_base243 = pso_tqir_base243;
+        g_pso_wht128_tqir_base243 = pso_wht128_tqir_base243;
         g_initialized = YES;
 
         write_device_name(g_device, device_name_buf, name_cap);
@@ -557,7 +560,8 @@ int mq_metal_anyrate_2plane_gemv(
     }
 }
 
-int mq_metal_tqir_base243_gemv(
+static int dispatch_base243_gemv_pso(
+    id<MTLComputePipelineState> pso,
     const uint8_t* w_base243,
     size_t w_bytes,
     const int32_t* scales_q16,
@@ -591,7 +595,6 @@ int mq_metal_tqir_base243_gemv(
 
         id<MTLDevice> device = g_device;
         id<MTLCommandQueue> queue = g_queue;
-        id<MTLComputePipelineState> pso = g_pso_tqir_base243;
 
         size_t scale_bytes = (size_t)rows * sizeof(int32_t);
         size_t y_bytes = (size_t)rows * sizeof(int64_t);
@@ -620,13 +623,10 @@ int mq_metal_tqir_base243_gemv(
         [enc setBytes:&rows length:sizeof(uint32_t) atIndex:4];
         [enc setBytes:&cols length:sizeof(uint32_t) atIndex:5];
 
-        NSUInteger max_tg = pso.maxTotalThreadsPerThreadgroup;
-        NSUInteger tg_threads = max_tg < 256 ? max_tg : 256;
-        if (tg_threads == 0) {
-            tg_threads = 1;
-        }
-        [enc dispatchThreadgroups:MTLSizeMake((NSUInteger)rows, 1, 1)
-            threadsPerThreadgroup:MTLSizeMake(tg_threads, 1, 1)];
+        // 8 rows per threadgroup (256 threads = 8 SIMD groups of 32 lanes).
+        NSUInteger num_tgs = ((NSUInteger)rows + 7u) / 8u;
+        [enc dispatchThreadgroups:MTLSizeMake(num_tgs, 1, 1)
+            threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
         [enc endEncoding];
 
         uint64_t t0 = mach_continuous_time();
@@ -644,4 +644,34 @@ int mq_metal_tqir_base243_gemv(
         }
         return MQ_OK;
     }
+}
+
+int mq_metal_tqir_base243_gemv(
+    const uint8_t* w_base243,
+    size_t w_bytes,
+    const int32_t* scales_q16,
+    const int8_t* x,
+    uint32_t rows,
+    uint32_t cols,
+    int64_t* y_out_q16,
+    uint64_t* gpu_ns_out
+) {
+    return dispatch_base243_gemv_pso(
+        g_pso_tqir_base243, w_base243, w_bytes, scales_q16, x, rows, cols, y_out_q16, gpu_ns_out
+    );
+}
+
+int mq_metal_wht128_tqir_base243_gemv(
+    const uint8_t* w_base243,
+    size_t w_bytes,
+    const int32_t* scales_q16,
+    const int8_t* x,
+    uint32_t rows,
+    uint32_t cols,
+    int64_t* y_out_q16,
+    uint64_t* gpu_ns_out
+) {
+    return dispatch_base243_gemv_pso(
+        g_pso_wht128_tqir_base243, w_base243, w_bytes, scales_q16, x, rows, cols, y_out_q16, gpu_ns_out
+    );
 }
