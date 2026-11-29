@@ -1,0 +1,9 @@
+[general]
+name = "base243-ternary-metal"
+license = "Apache-2.0"
+backends = ["metal"]
+python-depends = []
+kernel-depends = []
+
+[torch]
+universal = true
