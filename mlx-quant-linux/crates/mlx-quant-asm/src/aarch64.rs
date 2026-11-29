@@ -375,12 +375,25 @@ pub fn anyrate_2plane_gemv_neon(
 
     let mut r = 0usize;
     while r < rows {
+        let s0 = scales0_q16[r];
+        let s1 = if use_p1 { scales1_q16[r] } else { 0 };
+        let do_p0 = s0 != 0;
+        let do_p1 = use_p1 && s1 != 0;
+        // llama.cpp #23439: Zero-scale row skip — avoid loading weights when both scales are zero.
+        if !do_p0 && !do_p1 {
+            y_out_q16[r] = 0;
+            r += 1;
+            continue;
+        }
+
         let row_start = r * row_bytes;
         let row0 = &w_plane0[row_start..row_start + row_bytes];
         let row1 = &w_plane1[row_start..row_start + row_bytes];
         if r + 1 < rows {
-            prefetch_l1_aarch64(w_plane0[(r + 1) * row_bytes..].as_ptr());
-            if use_p1 {
+            if do_p0 {
+                prefetch_l1_aarch64(w_plane0[(r + 1) * row_bytes..].as_ptr());
+            }
+            if do_p1 {
                 prefetch_l1_aarch64(w_plane1[(r + 1) * row_bytes..].as_ptr());
             }
         }
@@ -392,9 +405,11 @@ pub fn anyrate_2plane_gemv_neon(
             let bo = blk * 16;
             let co = blk * 64;
             let x_blk: &[i8; 64] = (&x[co..co + 64]).try_into().expect("64-lane x");
-            let w0_blk: &[u8; 16] = (&row0[bo..bo + 16]).try_into().expect("16-byte w0");
-            acc0 += ternary_2bit_dot_64_neon(w0_blk, x_blk) as i64;
-            if use_p1 {
+            if do_p0 {
+                let w0_blk: &[u8; 16] = (&row0[bo..bo + 16]).try_into().expect("16-byte w0");
+                acc0 += ternary_2bit_dot_64_neon(w0_blk, x_blk) as i64;
+            }
+            if do_p1 {
                 let w1_blk: &[u8; 16] = (&row1[bo..bo + 16]).try_into().expect("16-byte w1");
                 acc1 += ternary_2bit_dot_64_neon(w1_blk, x_blk) as i64;
             }
@@ -408,13 +423,15 @@ pub fn anyrate_2plane_gemv_neon(
             while c < tail_cols {
                 let shift = (c & 3) << 1;
                 let xi = x[base_col + c] as i64;
-                let c0 = (row0[base_byte + (c >> 2)] >> shift) & 0x03;
-                acc0 += match c0 {
-                    0 => -xi,
-                    2 => xi,
-                    _ => 0,
-                };
-                if use_p1 {
+                if do_p0 {
+                    let c0 = (row0[base_byte + (c >> 2)] >> shift) & 0x03;
+                    acc0 += match c0 {
+                        0 => -xi,
+                        2 => xi,
+                        _ => 0,
+                    };
+                }
+                if do_p1 {
                     let c1 = (row1[base_byte + (c >> 2)] >> shift) & 0x03;
                     acc1 += match c1 {
                         0 => -xi,
@@ -426,9 +443,13 @@ pub fn anyrate_2plane_gemv_neon(
             }
         }
 
-        let mut total = (acc0 as i128) * (scales0_q16[r] as i128);
-        if use_p1 {
-            total += (acc1 as i128) * (scales1_q16[r] as i128);
+        let mut total = if do_p0 {
+            (acc0 as i128) * (s0 as i128)
+        } else {
+            0i128
+        };
+        if do_p1 {
+            total += (acc1 as i128) * (s1 as i128);
         }
         y_out_q16[r] = (total >> 16) as i64;
         r += 1;

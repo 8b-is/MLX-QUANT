@@ -516,4 +516,115 @@ mod tests {
             }
         }
     }
+
+    #[cfg(has_metal_bridge)]
+    #[test]
+    fn live_metal_tqir_base243_gemv_parity_zero_skip_and_bonsai_shape() {
+        use mlx_quant_core::ratio::splitmix64;
+        use mlx_quant_core::ternary::{TQIR_BASE243_I8_LUT, Trit, pack_spqt_5};
+
+        let rt = MetalRuntime::new().expect("MetalRuntime::new succeeds on Apple Silicon");
+        // Includes exact Ternary-Bonsai-2-4B / Qwen3.5-4B projection shape (2560x2560) + odd tail (19x73).
+        for &(rows, cols, seed_init) in &[(19usize, 73usize, 0xB045_A101u64), (2560, 2560, 0xB045_A102)]
+        {
+            let row_bytes = cols.div_ceil(5);
+            let mut w_b243 = vec![0u8; rows * row_bytes];
+            let mut scales_q16 = vec![0i32; rows];
+            let mut x = vec![0i8; cols];
+            let mut seed = seed_init;
+
+            for slot in &mut x {
+                seed = splitmix64(seed);
+                *slot = (seed & 0xFF) as i8;
+            }
+
+            let mut row_trits = vec![Trit::Zero; cols];
+            for r in 0..rows {
+                for t in &mut row_trits {
+                    seed = splitmix64(seed);
+                    *t = match seed % 3 {
+                        0 => Trit::Neg,
+                        1 => Trit::Zero,
+                        _ => Trit::Pos,
+                    };
+                }
+                for b in 0..row_bytes {
+                    let base = b * 5;
+                    let mut group = [Trit::Zero; 5];
+                    for (k, slot) in group.iter_mut().enumerate() {
+                        if base + k < cols {
+                            *slot = row_trits[base + k];
+                        }
+                    }
+                    w_b243[r * row_bytes + b] = pack_spqt_5(group);
+                }
+                seed = splitmix64(seed);
+                // Inject 25% zero-scale rows to exercise llama.cpp #23439 zero-scale row skip!
+                scales_q16[r] = if r % 4 == 0 {
+                    0
+                } else {
+                    ((seed % 90_000) as i32) + 1_000
+                };
+            }
+            // Inject invalid byte (>=243) into row 1 byte 0 to confirm safe zero decode parity.
+            if rows > 1 && row_bytes > 0 {
+                w_b243[row_bytes] = 250;
+            }
+
+            let mut y_cpu = vec![0i64; rows];
+            for r in 0..rows {
+                if scales_q16[r] == 0 {
+                    y_cpu[r] = 0;
+                    continue;
+                }
+                let w_row = &w_b243[r * row_bytes..(r + 1) * row_bytes];
+                let mut acc = 0i64;
+                for (b, &byte) in w_row.iter().enumerate() {
+                    if byte >= 243 {
+                        continue;
+                    }
+                    let dec = TQIR_BASE243_I8_LUT[byte as usize];
+                    let base = b * 5;
+                    for k in 0..5 {
+                        if base + k < cols {
+                            acc += (dec[k] as i64) * (x[base + k] as i64);
+                        }
+                    }
+                }
+                y_cpu[r] = acc.saturating_mul(scales_q16[r] as i64);
+            }
+
+            let mut y_gpu = vec![0i64; rows];
+            let gpu_ns = rt
+                .tqir_base243_gemv(&w_b243, &scales_q16, &x, &mut y_gpu, rows, cols)
+                .expect("Metal tqir_base243_gemv succeeds");
+            std::println!(
+                "Metal {} tqir_base243_gemv {rows}x{cols} (1.60 bpw + 25% #23439 zero-skip, {} B): gpu_ns={gpu_ns}",
+                rt.device_name(),
+                w_b243.len()
+            );
+            assert_eq!(
+                y_gpu, y_cpu,
+                "Metal tqir_base243_gemv parity mismatch on {rows}x{cols}"
+            );
+            if rows == 2560 && cols == 2560 {
+                // Compare dense 100%-active Base-243 vs 25% zero-scale skip vs 2-bit MLX payload on exact Bonsai-2-4B shape.
+                let dense_scales = vec![65_536i32; rows];
+                let dense_ns = rt
+                    .tqir_base243_gemv(&w_b243, &dense_scales, &x, &mut y_gpu, rows, cols)
+                    .expect("Metal dense tqir_base243_gemv succeeds");
+                let w_2bit = vec![0x55u8; rows * cols.div_ceil(4)];
+                let mut y_2bit = vec![0i32; rows];
+                let twobit_ns = rt
+                    .ternary_2bit_gemv(&w_2bit, &x, &mut y_2bit, rows, cols)
+                    .expect("Metal ternary_2bit_gemv 2560x2560 succeeds");
+                std::println!(
+                    "Metal {} 2560x2560 (Bonsai-2-4B shape): 2bit ({} B)={twobit_ns} ns | base243 dense ({} B)={dense_ns} ns | base243 25%-zero-skip={gpu_ns} ns",
+                    rt.device_name(),
+                    w_2bit.len(),
+                    w_b243.len()
+                );
+            }
+        }
+    }
 }

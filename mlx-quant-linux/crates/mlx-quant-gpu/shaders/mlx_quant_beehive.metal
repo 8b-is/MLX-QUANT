@@ -344,18 +344,30 @@ kernel void anyrate_2plane_gemv_i8(
         return;
     }
 
+    int32_t s0 = scales0_q16[row];
+    int32_t s1 = (active_planes >= 2u) ? scales1_q16[row] : 0;
+    bool use_p0 = (s0 != 0);
+    bool use_p1 = (active_planes >= 2u) && (s1 != 0);
+
+    // llama.cpp #23439: Zero-scale block/row skip — exit immediately without touching weight HBM.
+    if (!use_p0 && !use_p1) {
+        if (tid == 0u) {
+            y_out_q16[row] = 0L;
+        }
+        return;
+    }
+
     uint32_t cols_ceil4 = (cols + 3u) >> 2;
     size_t row_off = size_t(row) * size_t(cols_ceil4);
     device const uint8_t* p0_row = w_plane0 + row_off;
     device const uint8_t* p1_row = w_plane1 + row_off;
-    bool use_p1 = (active_planes >= 2u);
 
     int32_t acc0 = 0;
     int32_t acc1 = 0;
 
     for (uint32_t b = tid; b < cols_ceil4; b += tg_size) {
-        uint8_t pk0 = p0_row[b];
-        uint8_t pk1 = use_p1 ? p1_row[b] : 0x55u; // 0x55 = all-zero trits (code 1)
+        uint8_t pk0 = use_p0 ? p0_row[b] : 0x55u; // 0x55 = all-zero trits (code 1)
+        uint8_t pk1 = use_p1 ? p1_row[b] : 0x55u;
         uint32_t col_base = b << 2;
         if (col_base + 3u < cols) {
             int32_t x0 = int32_t(x[col_base]);
@@ -363,14 +375,16 @@ kernel void anyrate_2plane_gemv_i8(
             int32_t x2 = int32_t(x[col_base + 2u]);
             int32_t x3 = int32_t(x[col_base + 3u]);
 
-            uint32_t c0 = pk0 & 0x03u;
-            uint32_t c1 = (pk0 >> 2) & 0x03u;
-            uint32_t c2 = (pk0 >> 4) & 0x03u;
-            uint32_t c3 = (pk0 >> 6) & 0x03u;
-            acc0 += (c0 == 2u) ? x0 : ((c0 == 0u) ? -x0 : 0);
-            acc0 += (c1 == 2u) ? x1 : ((c1 == 0u) ? -x1 : 0);
-            acc0 += (c2 == 2u) ? x2 : ((c2 == 0u) ? -x2 : 0);
-            acc0 += (c3 == 2u) ? x3 : ((c3 == 0u) ? -x3 : 0);
+            if (use_p0) {
+                uint32_t c0 = pk0 & 0x03u;
+                uint32_t c1 = (pk0 >> 2) & 0x03u;
+                uint32_t c2 = (pk0 >> 4) & 0x03u;
+                uint32_t c3 = (pk0 >> 6) & 0x03u;
+                acc0 += (c0 == 2u) ? x0 : ((c0 == 0u) ? -x0 : 0);
+                acc0 += (c1 == 2u) ? x1 : ((c1 == 0u) ? -x1 : 0);
+                acc0 += (c2 == 2u) ? x2 : ((c2 == 0u) ? -x2 : 0);
+                acc0 += (c3 == 2u) ? x3 : ((c3 == 0u) ? -x3 : 0);
+            }
 
             if (use_p1) {
                 uint32_t d0 = pk1 & 0x03u;
@@ -387,8 +401,10 @@ kernel void anyrate_2plane_gemv_i8(
                 uint32_t col = col_base + k;
                 if (col < cols) {
                     int32_t xv = int32_t(x[col]);
-                    uint32_t c = (pk0 >> (k * 2u)) & 0x03u;
-                    acc0 += (c == 2u) ? xv : ((c == 0u) ? -xv : 0);
+                    if (use_p0) {
+                        uint32_t c = (pk0 >> (k * 2u)) & 0x03u;
+                        acc0 += (c == 2u) ? xv : ((c == 0u) ? -xv : 0);
+                    }
                     if (use_p1) {
                         uint32_t d = (pk1 >> (k * 2u)) & 0x03u;
                         acc1 += (d == 2u) ? xv : ((d == 0u) ? -xv : 0);
@@ -398,7 +414,7 @@ kernel void anyrate_2plane_gemv_i8(
         }
     }
 
-    int32_t sg0 = simd_sum(acc0);
+    int32_t sg0 = use_p0 ? simd_sum(acc0) : 0;
     int32_t sg1 = use_p1 ? simd_sum(acc1) : 0;
     threadgroup int32_t p0_partials[64];
     threadgroup int32_t p1_partials[64];
@@ -416,9 +432,9 @@ kernel void anyrate_2plane_gemv_i8(
             sum0 += int64_t(p0_partials[i]);
             sum1 += int64_t(p1_partials[i]);
         }
-        int64_t y_q16 = saturating_mul_i64(sum0, int64_t(scales0_q16[row]));
+        int64_t y_q16 = use_p0 ? saturating_mul_i64(sum0, int64_t(s0)) : 0L;
         if (use_p1) {
-            int64_t term1 = saturating_mul_i64(sum1, int64_t(scales1_q16[row]));
+            int64_t term1 = saturating_mul_i64(sum1, int64_t(s1));
             // Saturating int64 add
             if (term1 > 0L && y_q16 > I64_MAX_L - term1) {
                 y_q16 = I64_MAX_L;
@@ -429,5 +445,89 @@ kernel void anyrate_2plane_gemv_i8(
             }
         }
         y_out_q16[row] = y_q16;
+    }
+}
+
+// 7. Zero-float TQIR Base-243 (1.60 bpw, 5 trits/byte) GEMV with zero-scale row skip.
+// Lossless symmetric ternary storage (20% smaller than 2-bit MLX affine, zero bias tensor).
+// Exact division-free base-3 unpack: for c in 0..=255, ((c * 171u) >> 9) == c / 3.
+// Invalid bytes >= 243 decode as all-zero trits (matching TQIR_BASE243_I8_LUT).
+kernel void tqir_base243_gemv_i8(
+    device const uint8_t* w_base243 [[buffer(0)]],
+    device const int32_t* scales_q16 [[buffer(1)]],
+    device const int8_t* x [[buffer(2)]],
+    device int64_t* y_out_q16 [[buffer(3)]],
+    constant uint32_t& rows [[buffer(4)]],
+    constant uint32_t& cols [[buffer(5)]],
+    uint32_t tgid [[threadgroup_position_in_grid]],
+    uint32_t tid [[thread_index_in_threadgroup]],
+    uint32_t tg_size [[threads_per_threadgroup]],
+    uint32_t sg_lane [[thread_index_in_simdgroup]],
+    uint32_t sg_idx [[simdgroup_index_in_threadgroup]],
+    uint32_t sg_count [[simdgroups_per_threadgroup]]
+) {
+    uint32_t row = tgid;
+    if (row >= rows) {
+        return;
+    }
+
+    int32_t scale = scales_q16[row];
+    // llama.cpp #23439: Zero-scale row skip — avoid touching weight HBM entirely.
+    if (scale == 0) {
+        if (tid == 0u) {
+            y_out_q16[row] = 0L;
+        }
+        return;
+    }
+
+    uint32_t row_bytes = (cols + 4u) / 5u;
+    device const uint8_t* w_row = w_base243 + (size_t(row) * size_t(row_bytes));
+    int32_t acc = 0;
+
+    for (uint32_t b = tid; b < row_bytes; b += tg_size) {
+        uint32_t c = uint32_t(w_row[b]);
+        if (c >= 243u || c == 121u) {
+            // 121 = 1 + 3 + 9 + 27 + 81 (all-zero trits); >=243 invalid -> all zeros.
+            continue;
+        }
+        uint32_t col_base = b * 5u;
+        uint32_t q0 = (c * 171u) >> 9;
+        int32_t t0 = int32_t(c - q0 * 3u) - 1;
+        uint32_t q1 = (q0 * 171u) >> 9;
+        int32_t t1 = int32_t(q0 - q1 * 3u) - 1;
+        uint32_t q2 = (q1 * 171u) >> 9;
+        int32_t t2 = int32_t(q1 - q2 * 3u) - 1;
+        uint32_t q3 = (q2 * 171u) >> 9;
+        int32_t t3 = int32_t(q2 - q3 * 3u) - 1;
+        int32_t t4 = int32_t(q3) - 1;
+
+        if (col_base + 4u < cols) {
+            acc += t0 * int32_t(x[col_base]);
+            acc += t1 * int32_t(x[col_base + 1u]);
+            acc += t2 * int32_t(x[col_base + 2u]);
+            acc += t3 * int32_t(x[col_base + 3u]);
+            acc += t4 * int32_t(x[col_base + 4u]);
+        } else {
+            if (col_base < cols) { acc += t0 * int32_t(x[col_base]); }
+            if (col_base + 1u < cols) { acc += t1 * int32_t(x[col_base + 1u]); }
+            if (col_base + 2u < cols) { acc += t2 * int32_t(x[col_base + 2u]); }
+            if (col_base + 3u < cols) { acc += t3 * int32_t(x[col_base + 3u]); }
+        }
+    }
+
+    int32_t sg_acc = simd_sum(acc);
+    threadgroup int32_t partials[64];
+    if (sg_lane == 0u && sg_idx < 64u) {
+        partials[sg_idx] = sg_acc;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    if (tid == 0u) {
+        int64_t total = 0L;
+        uint32_t count = (sg_count < 64u) ? sg_count : 64u;
+        for (uint32_t i = 0u; i < count; ++i) {
+            total += int64_t(partials[i]);
+        }
+        y_out_q16[row] = saturating_mul_i64(total, int64_t(scale));
     }
 }

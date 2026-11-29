@@ -109,6 +109,18 @@ unsafe extern "C" {
         y_out_q16: *mut i64,
         gpu_ns_out: *mut u64,
     ) -> c_int;
+
+    #[allow(clippy::too_many_arguments)]
+    fn mq_metal_tqir_base243_gemv(
+        w_base243: *const u8,
+        w_bytes: usize,
+        scales_q16: *const i32,
+        x: *const i8,
+        rows: u32,
+        cols: u32,
+        y_out_q16: *mut i64,
+        gpu_ns_out: *mut u64,
+    ) -> c_int;
 }
 
 #[cfg(has_metal_bridge)]
@@ -489,6 +501,77 @@ impl MetalRuntime {
         #[cfg(not(has_metal_bridge))]
         {
             let _ = (rows_u32, cols_u32, active_planes);
+            Err(GpuError::UnsupportedPlatform)
+        }
+    }
+
+    /// Execute pure-integer **TQIR Base-243 (1.60 bpw, 5 trits/byte)** GEMV (`arXiv:2611.15231`)
+    /// with zero-scale row skip (`llama.cpp #23439`) on Apple Metal GPU in Q15.16.
+    ///
+    /// Lossless symmetric ternary format: 20% smaller weight payload than 2-bit MLX affine with
+    /// zero bias tensor. Returns elapsed GPU nanoseconds.
+    pub fn tqir_base243_gemv(
+        &self,
+        w_base243: &[u8],
+        scales_q16: &[i32],
+        x: &[i8],
+        y_out_q16: &mut [i64],
+        rows: usize,
+        cols: usize,
+    ) -> Result<u64, GpuError> {
+        let rows_u32 = u32::try_from(rows).map_err(|_| GpuError::DimensionOverflow)?;
+        let cols_u32 = u32::try_from(cols).map_err(|_| GpuError::DimensionOverflow)?;
+        let row_bytes = cols.div_ceil(5);
+        let expected_w_bytes = rows
+            .checked_mul(row_bytes)
+            .ok_or(GpuError::DimensionOverflow)?;
+
+        if w_base243.len() < expected_w_bytes
+            || scales_q16.len() < rows
+            || x.len() < cols
+            || y_out_q16.len() < rows
+        {
+            return Err(GpuError::InvalidBufferLength);
+        }
+
+        #[cfg(has_metal_bridge)]
+        {
+            if rows == 0 {
+                return Ok(0);
+            }
+            let mut gpu_ns: u64 = 0;
+            let w_ptr = if w_base243.is_empty() {
+                core::ptr::null()
+            } else {
+                w_base243.as_ptr()
+            };
+            let x_ptr = if x.is_empty() {
+                core::ptr::null()
+            } else {
+                x.as_ptr()
+            };
+            // SAFETY: All buffer lengths and dimensions are validated above.
+            let rc = unsafe {
+                mq_metal_tqir_base243_gemv(
+                    w_ptr,
+                    w_base243.len(),
+                    scales_q16.as_ptr(),
+                    x_ptr,
+                    rows_u32,
+                    cols_u32,
+                    y_out_q16.as_mut_ptr(),
+                    &mut gpu_ns,
+                )
+            };
+            if rc != 0 {
+                return Err(map_bridge_err(rc));
+            }
+            Ok(gpu_ns)
+        }
+
+        #[cfg(not(has_metal_bridge))]
+        {
+            let _ = (rows_u32, cols_u32);
             Err(GpuError::UnsupportedPlatform)
         }
     }

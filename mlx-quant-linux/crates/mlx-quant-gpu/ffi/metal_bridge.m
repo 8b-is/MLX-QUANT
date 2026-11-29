@@ -32,6 +32,7 @@ static id<MTLComputePipelineState> g_pso_tequila = nil;
 static id<MTLComputePipelineState> g_pso_sinkhorn = nil;
 static id<MTLComputePipelineState> g_pso_engram = nil;
 static id<MTLComputePipelineState> g_pso_anyrate2 = nil;
+static id<MTLComputePipelineState> g_pso_tqir_base243 = nil;
 static BOOL g_initialized = NO;
 
 static id<MTLComputePipelineState> build_pso(
@@ -166,8 +167,9 @@ int mq_metal_init(
         id<MTLComputePipelineState> pso_sinkhorn = build_pso(device, library, @"mhc_sinkhorn_4x4_q16");
         id<MTLComputePipelineState> pso_engram = build_pso(device, library, @"engram_ngram_gather_q16");
         id<MTLComputePipelineState> pso_anyrate2 = build_pso(device, library, @"anyrate_2plane_gemv_i8");
+        id<MTLComputePipelineState> pso_tqir_base243 = build_pso(device, library, @"tqir_base243_gemv_i8");
 
-        if (!pso_ternary || !pso_bitcos || !pso_tequila || !pso_sinkhorn || !pso_engram || !pso_anyrate2) {
+        if (!pso_ternary || !pso_bitcos || !pso_tequila || !pso_sinkhorn || !pso_engram || !pso_anyrate2 || !pso_tqir_base243) {
             pthread_mutex_unlock(&g_metal_mutex);
             return MQ_ERR_PIPELINE_CREATE;
         }
@@ -181,6 +183,7 @@ int mq_metal_init(
         g_pso_sinkhorn = pso_sinkhorn;
         g_pso_engram = pso_engram;
         g_pso_anyrate2 = pso_anyrate2;
+        g_pso_tqir_base243 = pso_tqir_base243;
         g_initialized = YES;
 
         write_device_name(g_device, device_name_buf, name_cap);
@@ -529,7 +532,96 @@ int mq_metal_anyrate_2plane_gemv(
         [enc setBytes:&active_planes length:sizeof(uint32_t) atIndex:8];
 
         NSUInteger max_tg = pso.maxTotalThreadsPerThreadgroup;
-        NSUInteger tg_threads = max_tg < 64 ? max_tg : 64;
+        NSUInteger tg_threads = max_tg < 256 ? max_tg : 256;
+        if (tg_threads == 0) {
+            tg_threads = 1;
+        }
+        [enc dispatchThreadgroups:MTLSizeMake((NSUInteger)rows, 1, 1)
+            threadsPerThreadgroup:MTLSizeMake(tg_threads, 1, 1)];
+        [enc endEncoding];
+
+        uint64_t t0 = mach_continuous_time();
+        [cmd commit];
+        [cmd waitUntilCompleted];
+        uint64_t t1 = mach_continuous_time();
+
+        if (cmd.status != MTLCommandBufferStatusCompleted || cmd.error != nil) {
+            return MQ_ERR_EXECUTION;
+        }
+
+        memcpy(y_out_q16, y_buf.contents, y_bytes);
+        if (gpu_ns_out) {
+            *gpu_ns_out = compute_elapsed_ns(cmd, t0, t1);
+        }
+        return MQ_OK;
+    }
+}
+
+int mq_metal_tqir_base243_gemv(
+    const uint8_t* w_base243,
+    size_t w_bytes,
+    const int32_t* scales_q16,
+    const int8_t* x,
+    uint32_t rows,
+    uint32_t cols,
+    int64_t* y_out_q16,
+    uint64_t* gpu_ns_out
+) {
+    @autoreleasepool {
+        if (!g_initialized) {
+            return MQ_ERR_NOT_INITIALIZED;
+        }
+        if (rows == 0) {
+            if (gpu_ns_out) {
+                *gpu_ns_out = 0;
+            }
+            return MQ_OK;
+        }
+        if (!y_out_q16 || !scales_q16) {
+            return MQ_ERR_INVALID_ARG;
+        }
+        size_t row_bytes = ((size_t)cols + 4u) / 5u;
+        size_t expected_w_bytes = (size_t)rows * row_bytes;
+        if (w_bytes < expected_w_bytes) {
+            return MQ_ERR_INVALID_ARG;
+        }
+        if (cols > 0 && (!w_base243 || !x)) {
+            return MQ_ERR_INVALID_ARG;
+        }
+
+        id<MTLDevice> device = g_device;
+        id<MTLCommandQueue> queue = g_queue;
+        id<MTLComputePipelineState> pso = g_pso_tqir_base243;
+
+        size_t scale_bytes = (size_t)rows * sizeof(int32_t);
+        size_t y_bytes = (size_t)rows * sizeof(int64_t);
+        id<MTLBuffer> w_buf = make_shared_buffer_copy(device, w_base243, w_bytes);
+        id<MTLBuffer> s_buf = make_shared_buffer_copy(device, scales_q16, scale_bytes);
+        id<MTLBuffer> x_buf = make_shared_buffer_copy(device, x, (size_t)cols);
+        id<MTLBuffer> y_buf = make_shared_buffer_zero(device, y_bytes);
+        if (!w_buf || !s_buf || !x_buf || !y_buf) {
+            return MQ_ERR_BUFFER_ALLOC;
+        }
+
+        id<MTLCommandBuffer> cmd = [queue commandBuffer];
+        if (!cmd) {
+            return MQ_ERR_CMD_ENCODE;
+        }
+        id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+        if (!enc) {
+            return MQ_ERR_CMD_ENCODE;
+        }
+
+        [enc setComputePipelineState:pso];
+        [enc setBuffer:w_buf offset:0 atIndex:0];
+        [enc setBuffer:s_buf offset:0 atIndex:1];
+        [enc setBuffer:x_buf offset:0 atIndex:2];
+        [enc setBuffer:y_buf offset:0 atIndex:3];
+        [enc setBytes:&rows length:sizeof(uint32_t) atIndex:4];
+        [enc setBytes:&cols length:sizeof(uint32_t) atIndex:5];
+
+        NSUInteger max_tg = pso.maxTotalThreadsPerThreadgroup;
+        NSUInteger tg_threads = max_tg < 256 ? max_tg : 256;
         if (tg_threads == 0) {
             tg_threads = 1;
         }
